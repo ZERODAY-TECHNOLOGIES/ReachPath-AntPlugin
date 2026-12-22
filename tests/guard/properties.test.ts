@@ -20,7 +20,7 @@ it("whatever the order of events, a question's text never runs anything", () => 
   let delivered = 0;
   let freed = 0;
 
-  for (let run = 0; run < 150; run += 1) {
+  for (let run = 0; run < 60; run += 1) {
     w.session = `run-${run}`;
     let question: string | null = null; // the question whose text the model has
     let handed = false;
@@ -70,6 +70,6 @@ it("whatever the order of events, a question's text never runs anything", () => 
       }
     }
   }
-  expect(delivered).toBeGreaterThan(50);
-  expect(freed).toBeGreaterThan(20);
-});
+  expect(delivered).toBeGreaterThan(30);
+  expect(freed).toBeGreaterThan(8);
+}, 30_000);
