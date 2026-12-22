@@ -8,6 +8,7 @@ Connects a Claude Code window to your organization's ReachPath assistant. People
 
 - The owner of the window decides who can use it: ask only, tasks with the owner's approval, or direct tasks.
 - While a question is being answered, the plugin blocks file changes and commands. Only reading in the folders you share and looking up companies in the CRM are possible.
+- A direct task from a colleague starts without the owner only while the window reports a permission mode that is not "bypassPermissions". A window that was just opened, or cleared with `/clear`, reports none until its first prompt or tool call, so a direct task sent before that waits for the owner's approval.
 - Claude Code permission prompts stay with the owner, at the computer.
 
 | You type | What happens |
