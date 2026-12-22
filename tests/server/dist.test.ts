@@ -1,6 +1,6 @@
 // The files people install are the committed ones, so these tests run dist/ itself.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Folder, makeFolder, NODE, start } from "./harness.ts";
@@ -11,6 +11,14 @@ beforeEach(() => {
   folder = makeFolder();
 });
 afterEach(() => folder.remove());
+
+const common = (event: string) => ({ session_id: "s1", cwd: folder.project, permission_mode: "default", hook_event_name: event });
+const runDist = (word: string, input: string, data = folder.data) =>
+  spawnSync(NODE, [`${root}dist/guard.mjs`, word], {
+    encoding: "utf8",
+    input,
+    env: { PATH: process.env.PATH, CLAUDE_PLUGIN_DATA: data, CLAUDE_PROJECT_DIR: folder.project },
+  });
 
 describe("dist", () => {
   it("has every file the manifest and the hooks start", () => {
@@ -28,13 +36,34 @@ describe("dist", () => {
     await window.close();
   });
 
+  // The two must never be published out of step: a guard that does not know its word would block every prompt.
+  it("has a guard that knows every word the hooks start it with", () => {
+    const { hooks } = JSON.parse(readFileSync(`${root}hooks/hooks.json`, "utf8")) as {
+      hooks: Record<string, Array<{ hooks: Array<{ args: string[] }> }>>;
+    };
+    const words = Object.entries(hooks).flatMap(([event, groups]) => groups.flatMap((group) => group.hooks.map((hook) => [event, hook.args[1]!])));
+    expect(words.length).toBeGreaterThanOrEqual(8);
+    for (const [event, word] of words) {
+      const input = JSON.stringify({ ...common(event!), tool_name: "Read", tool_input: {}, source: "startup", reason: "other" });
+      expect(runDist(word!, input), `${event} ${word}`).toMatchObject({ status: 0, stdout: "", stderr: "" });
+    }
+  });
+
+  it("has a prompt hook that never blocks a prompt", () => {
+    const file = `${folder.root}/a-file`;
+    writeFileSync(file, "");
+    const input = JSON.stringify({ ...common("UserPromptSubmit"), prompt: "Hello" });
+    for (const [text, data] of [[input, file], [input, `${file}/below`], [input, ""], ["", folder.data], ["{", folder.data], ["{}", folder.data]] as const) {
+      const { status, stdout } = runDist("prompt", text, data);
+      // Only 2, or an answer on stdout, can stop a prompt.
+      expect([0, 1], `${text} ${data}`).toContain(status);
+      expect(stdout).toBe("");
+    }
+  });
+
   it("has a guard that blocks nothing when no question is in progress", () => {
     const guard = (command: string, event: string, tool_name: string, tool_input: object, extra: object = {}) =>
-      spawnSync(NODE, [`${root}dist/guard.mjs`, command], {
-        encoding: "utf8",
-        input: JSON.stringify({ session_id: "s1", cwd: folder.project, permission_mode: "default", hook_event_name: event, tool_name, tool_input, ...extra }),
-        env: { PATH: process.env.PATH, CLAUDE_PLUGIN_DATA: folder.data, CLAUDE_PROJECT_DIR: folder.project },
-      });
+      runDist(command, JSON.stringify({ ...common(event), tool_name, tool_input, ...extra }));
     const free = { status: 0, stdout: "", stderr: "" };
     const bash = () => guard("pre", "PreToolUse", "Bash", { command: "ls" });
     expect(bash()).toMatchObject(free);

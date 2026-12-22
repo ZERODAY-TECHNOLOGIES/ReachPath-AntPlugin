@@ -23484,8 +23484,8 @@ import { setTimeout as delay } from "node:timers/promises";
 var LOOK_MS = 1e3, LOOKS = 300;
 function createAgain(options) {
   let { note, waiting, announce, timeScale, signal, log: log2 } = options, done = /* @__PURE__ */ new Set(), givenBack = /* @__PURE__ */ new Set(), last = 0;
-  async function turnEnds(taskId, mine) {
-    let known = note(taskId) !== null;
+  async function isFree(taskId, isAction, mine) {
+    let known = isAction || note(taskId) !== null;
     for (let i = 0; i < LOOKS; i++) {
       if (await delay(LOOK_MS * timeScale, void 0, { signal }).catch(() => {
       }), signal.aborted || mine !== last) return !1;
@@ -23496,10 +23496,10 @@ function createAgain(options) {
     return !1;
   }
   return {
-    async handedOver(taskId, how) {
+    async handedOver(taskId, how, kind) {
       how === "release" && givenBack.add(taskId);
       let key = `${how} ${taskId}`;
-      if (!done.has(key) && (done.add(key), !!await turnEnds(taskId, ++last)))
+      if (!done.has(key) && (done.add(key), !!await isFree(taskId, kind === "task", ++last)))
         try {
           for (let task of await waiting()) {
             if (signal.aborted) return;
@@ -24151,6 +24151,31 @@ function readHistory(dataDir, sessionId) {
 function historyFile(dataDir, sessionId) {
   return guardFile(dataDir, sessionId).replace(/json$/, "seen");
 }
+function readModeNote(path) {
+  try {
+    let { permission_mode, host_pid, updated_at } = JSON.parse(readFileSync2(path, "utf8"));
+    return typeof permission_mode != "string" || typeof host_pid != "number" || typeof updated_at != "string" || Number.isNaN(Date.parse(updated_at)) ? null : { permission_mode, host_pid, updated_at };
+  } catch {
+    return null;
+  }
+}
+function latestPermissionMode(dataDir, ppid = process.ppid) {
+  let names;
+  try {
+    names = readdirSync(guardDir(dataDir));
+  } catch {
+    return "unknown";
+  }
+  let latest = Number.NEGATIVE_INFINITY, mode = "unknown";
+  for (let name of names) {
+    if (!name.endsWith(".mode")) continue;
+    let note = readModeNote(join2(guardDir(dataDir), name));
+    if (note === null || ppid <= 0 || note.host_pid !== ppid) continue;
+    let at = Date.parse(note.updated_at);
+    at > latest ? mode = note.permission_mode : at === latest && mode !== note.permission_mode && (mode = "unknown"), latest = Math.max(latest, at);
+  }
+  return mode;
+}
 function cleanupGuardStates(dataDir, now = Date.now()) {
   let names;
   try {
@@ -24343,8 +24368,8 @@ function checkPath(input2, options) {
   if (/^[\\/]{2}/.test(realPath)) return refuse("network");
   let roots = options.roots.flatMap((root) => realRoot(root, path, fs)).filter((root) => isInside(realPath, root, platform));
   if (roots.length === 0) return refuse("outside");
-  let depth = Math.min(...roots.map((root) => segments(root, platform).length)), below = segments(realPath, platform).slice(depth), typed = path.isAbsolute(input2) ? belowAny([...roots, ...options.roots, options.cwd], asked, platform) : [input2];
-  return [...below, ...typed].flatMap((part) => part.split(/[\\/]/)).some(isSecretName) || hidesBehindShortName(realPath, below.length, path, platform, fs) ? refuse("secret") : { ok: !0, realPath };
+  let depth = Math.min(...roots.map((root) => segments(root, platform).length)), below = segments(realPath, platform).slice(depth), typed = path.isAbsolute(input2) ? belowAny([...roots, ...options.roots, options.cwd], asked, platform) : [input2], isSecret = (parts) => parts.some((part, index) => isSecretName(part, index < parts.length - 1 || isTokens(part) && isFolder(realPath, fs)));
+  return [below, typed.flatMap((part) => part.split(/[\\/]/))].some(isSecret) || hidesBehindShortName(realPath, below.length, path, platform, fs) ? refuse("secret") : { ok: !0, realPath };
 }
 function checkHandover(input2, options) {
   if (typeof input2 == "string" && (posix.isAbsolute(input2) || win32.isAbsolute(input2)) && !/^[\\/]{2}/.test(input2))
@@ -24394,9 +24419,22 @@ var SECRET_NAMES = /* @__PURE__ */ new Set([
   ".pgpass",
   ".git-credentials"
 ]), SECRET_STARTS = [".env", "id_", "credentials", "secrets", ".credentials", ".secrets"], SECRET_WORD = /(^|[._-])(secrets?|credentials?)([._-]|$)/, SECRET_FILE = /^env[._-]|(^|[._-])(tokens?|passwords?|passwd|htpasswd|api[._-]?keys?|service[._-]?accounts?([._-]?keys?)?)([._-]|$)/, CODE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|css|scss|sass|less|vue|svelte|html|go|py|rb|rs|java|kt|swift|cs|c|cc|cpp|h|hpp|php|dart|scala)$/, SECRET_ENDS = [".env", ".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"];
-function isSecretName(name) {
-  let plain = name.normalize("NFKC").replace(new RegExp("\\p{Default_Ignorable_Code_Point}", "gu"), "").toLowerCase().replace(/[. ]+$/, "");
-  return SECRET_NAMES.has(plain) || SECRET_WORD.test(plain) || SECRET_FILE.test(plain) && !CODE.test(plain) || plain.includes(".env.") || SECRET_STARTS.some((start) => plain.startsWith(start)) || SECRET_ENDS.some((end) => plain.endsWith(end));
+function plainName(name) {
+  return name.normalize("NFKC").replace(new RegExp("\\p{Default_Ignorable_Code_Point}", "gu"), "").toLowerCase().replace(/[. ]+$/, "");
+}
+function isTokens(name) {
+  return plainName(name) === "tokens";
+}
+function isFolder(realPath, fs) {
+  try {
+    return fs.list(realPath), !0;
+  } catch {
+    return !1;
+  }
+}
+function isSecretName(name, isDirectory = !1) {
+  let plain = plainName(name);
+  return isDirectory && plain === "tokens" ? !1 : SECRET_NAMES.has(plain) || SECRET_WORD.test(plain) || SECRET_FILE.test(plain) && !CODE.test(plain) || plain.includes(".env.") || SECRET_STARTS.some((start) => plain.startsWith(start)) || SECRET_ENDS.some((end) => plain.endsWith(end));
 }
 function checkSpelling(input2, platform) {
   if (typeof input2 != "string" || input2 === "" || input2.includes("\0")) return "invalid";
@@ -24509,7 +24547,7 @@ function searchFiles(options) {
         truncated = !0;
         return;
       }
-      if (isSecretName(entry.name) || entry.name === "node_modules") continue;
+      if (isSecretName(entry.name, entry.isDirectory()) || entry.name === "node_modules") continue;
       let full = join3(folder, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (entry.isFile()) {
@@ -24553,10 +24591,10 @@ var OUTSIDE_CONTENT = "This task was shaped by outside content. A person approve
 function createTools(options) {
   let { api: api2, instanceId: instanceId2, mask, projectDir: projectDir2, dataDir, env, log: log2 } = options, active = null, guardNote = (taskId) => findGuardSession(dataDir, { taskId, env }), task_id = Ulid.describe("The id of the ReachPath task."), forget = (id) => {
     active?.id === id && (active = null);
-  }, isQuestion = (id) => {
-    if (active?.id === id) return active.kind === "question";
+  }, kindOf = (id) => {
+    if (active?.id === id) return active.kind;
     let state = guardNote(id)?.state.state;
-    return state !== void 0 && state !== "task";
+    return state === void 0 ? null : state === "task" ? "task" : "question";
   }, limits = (note) => note?.state === "accepting" || note?.state === "question", hearsAnswers = (id) => active?.id === id && (active.kind === "task" || limits(guardNote(id)?.state)), checkAnswers = (id) => {
     if (active?.id !== id) throw new ToolError("invalid", "This window does not work on this task.");
     if (!hearsAnswers(id))
@@ -24714,7 +24752,7 @@ ${task.text}`,
       },
       {},
       async (input2, { signal }) => {
-        let id = input2.task_id, question = isQuestion(id), file_ids = [];
+        let id = input2.task_id, kind = kindOf(id), file_ids = [];
         if (input2.files.length) {
           if (active?.id !== id)
             throw new ToolError(
@@ -24729,7 +24767,7 @@ ${task.text}`,
           }
         }
         let over = () => {
-          question && active?.id !== id && options.onHandedOver(id, "finish");
+          kind && active?.id !== id && options.onHandedOver(id, "finish", kind);
         }, { state } = await about(
           id,
           () => api2.post(
@@ -24804,8 +24842,8 @@ ${task.text}`,
     )
   );
   function giveBack(id) {
-    let question = isQuestion(id);
-    forget(id), question && options.onHandedOver(id, "release");
+    let kind = kindOf(id);
+    forget(id), kind && options.onHandedOver(id, "release", kind);
   }
   async function withLimit(outer, work) {
     let limit = AbortSignal.timeout(options.ownerWaitMs ?? OWNER_WAIT_MS), late = new Promise((_, reject) => {
@@ -24862,11 +24900,10 @@ ${task.text}`,
       }
     },
     status() {
-      let state = active ? guardNote(active.id)?.state : void 0;
       return {
         active_task_id: active?.id ?? null,
-        waiting_in_window: state?.waiting === !0,
-        permission_mode: toPermissionMode(state?.permission_mode)
+        waiting_in_window: active !== null && guardNote(active.id)?.state.waiting === !0,
+        permission_mode: toPermissionMode(latestPermissionMode(dataDir))
       };
     },
     /** Whether an answer about this task may reach the conversation of this window. */
@@ -24940,8 +24977,8 @@ var closing = new AbortController(), instanceId = ulid3(), instance = null, api 
   env: process.env,
   platform: process.platform,
   supported: () => isSupported(claudeCode()),
-  onHandedOver: (id, how) => {
-    again.handedOver(id, how);
+  onHandedOver: (...args) => {
+    again.handedOver(...args);
   },
   log
 }), server = new Server(

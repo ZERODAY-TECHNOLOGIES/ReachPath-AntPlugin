@@ -112,6 +112,24 @@ function updateHistory(dataDir, sessionId, change) {
 function historyFile(dataDir, sessionId) {
   return guardFile(dataDir, sessionId).replace(/json$/, "seen");
 }
+var modeFile = (dataDir, sessionId) => guardFile(dataDir, sessionId).replace(/json$/, "mode");
+function readModeNote(path) {
+  try {
+    let { permission_mode, host_pid, updated_at } = JSON.parse(readFileSync(path, "utf8"));
+    return typeof permission_mode != "string" || typeof host_pid != "number" || typeof updated_at != "string" || Number.isNaN(Date.parse(updated_at)) ? null : { permission_mode, host_pid, updated_at };
+  } catch {
+    return null;
+  }
+}
+function writePermissionMode(dataDir, sessionId, now2) {
+  let path = modeFile(dataDir, sessionId), before = now2.begins ? null : readModeNote(path);
+  if (before?.permission_mode === now2.permissionMode && before.host_pid === now2.hostPid) return;
+  let note = { permission_mode: now2.permissionMode, host_pid: now2.hostPid, updated_at: (/* @__PURE__ */ new Date()).toISOString() };
+  writeWhole(dataDir, path, note);
+}
+function deletePermissionMode(dataDir, sessionId) {
+  rmSync(modeFile(dataDir, sessionId), { force: !0 });
+}
 var ACCEPT_MAX_AGE_MS = 600 * 1e3;
 function dropOtherSessions(dataDir, options) {
   let { taskId, keepSession, hostPid } = options;
@@ -179,8 +197,8 @@ function checkPath(input2, options) {
   if (/^[\\/]{2}/.test(realPath)) return refuse("network");
   let roots = options.roots.flatMap((root) => realRoot(root, path, fs)).filter((root) => isInside(realPath, root, platform));
   if (roots.length === 0) return refuse("outside");
-  let depth = Math.min(...roots.map((root) => segments(root, platform).length)), below = segments(realPath, platform).slice(depth), typed = path.isAbsolute(input2) ? belowAny([...roots, ...options.roots, options.cwd], asked, platform) : [input2];
-  return [...below, ...typed].flatMap((part) => part.split(/[\\/]/)).some(isSecretName) || hidesBehindShortName(realPath, below.length, path, platform, fs) ? refuse("secret") : { ok: !0, realPath };
+  let depth = Math.min(...roots.map((root) => segments(root, platform).length)), below = segments(realPath, platform).slice(depth), typed = path.isAbsolute(input2) ? belowAny([...roots, ...options.roots, options.cwd], asked, platform) : [input2], isSecret = (parts) => parts.some((part, index) => isSecretName(part, index < parts.length - 1 || isTokens(part) && isFolder(realPath, fs)));
+  return [below, typed.flatMap((part) => part.split(/[\\/]/))].some(isSecret) || hidesBehindShortName(realPath, below.length, path, platform, fs) ? refuse("secret") : { ok: !0, realPath };
 }
 function isInside(realPath, realRoot2, platform = process.platform) {
   let inner = segments(realPath, platform).map((part) => comparable(part, platform)), outer = segments(realRoot2, platform).map((part) => comparable(part, platform));
@@ -202,9 +220,22 @@ var SECRET_NAMES = /* @__PURE__ */ new Set([
   ".pgpass",
   ".git-credentials"
 ]), SECRET_STARTS = [".env", "id_", "credentials", "secrets", ".credentials", ".secrets"], SECRET_WORD = /(^|[._-])(secrets?|credentials?)([._-]|$)/, SECRET_FILE = /^env[._-]|(^|[._-])(tokens?|passwords?|passwd|htpasswd|api[._-]?keys?|service[._-]?accounts?([._-]?keys?)?)([._-]|$)/, CODE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|css|scss|sass|less|vue|svelte|html|go|py|rb|rs|java|kt|swift|cs|c|cc|cpp|h|hpp|php|dart|scala)$/, SECRET_ENDS = [".env", ".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"];
-function isSecretName(name) {
-  let plain = name.normalize("NFKC").replace(new RegExp("\\p{Default_Ignorable_Code_Point}", "gu"), "").toLowerCase().replace(/[. ]+$/, "");
-  return SECRET_NAMES.has(plain) || SECRET_WORD.test(plain) || SECRET_FILE.test(plain) && !CODE.test(plain) || plain.includes(".env.") || SECRET_STARTS.some((start2) => plain.startsWith(start2)) || SECRET_ENDS.some((end2) => plain.endsWith(end2));
+function plainName(name) {
+  return name.normalize("NFKC").replace(new RegExp("\\p{Default_Ignorable_Code_Point}", "gu"), "").toLowerCase().replace(/[. ]+$/, "");
+}
+function isTokens(name) {
+  return plainName(name) === "tokens";
+}
+function isFolder(realPath, fs) {
+  try {
+    return fs.list(realPath), !0;
+  } catch {
+    return !1;
+  }
+}
+function isSecretName(name, isDirectory = !1) {
+  let plain = plainName(name);
+  return isDirectory && plain === "tokens" ? !1 : SECRET_NAMES.has(plain) || SECRET_WORD.test(plain) || SECRET_FILE.test(plain) && !CODE.test(plain) || plain.includes(".env.") || SECRET_STARTS.some((start2) => plain.startsWith(start2)) || SECRET_ENDS.some((end2) => plain.endsWith(end2));
 }
 function checkSpelling(input2, platform) {
   if (typeof input2 != "string" || input2 === "" || input2.includes("\0")) return "invalid";
@@ -455,7 +486,7 @@ function mayHoldSecrets(directory, maxEntries = MAX_ENTRIES) {
   try {
     for (let next = waiting.shift(); next !== void 0; next = waiting.shift())
       for (let entry of readdirSync3(next, { withFileTypes: !0 })) {
-        if (seen += 1, seen > maxEntries || isSecretName(entry.name)) return !0;
+        if (seen += 1, seen > maxEntries || isSecretName(entry.name, entry.isDirectory())) return !0;
         entry.isDirectory() && waiting.push(join2(next, entry.name));
       }
   } catch {
@@ -471,10 +502,13 @@ function runGuard(command, input2, env, hostPid) {
     let context = { data: env.CLAUDE_PLUGIN_DATA ?? "", project: env.CLAUDE_PROJECT_DIR || void 0, hostPid };
     switch (command) {
       case "start":
-        return { code: 0, stdout: start(input2, context), stderr: "" };
+        return { code: 0, stdout: start(parseHook(input2, "SessionStart"), context), stderr: "" };
+      case "prompt":
+        rememberMode(parseHook(input2, "UserPromptSubmit"), context);
+        break;
       case "pre": {
-        let reason = pre(parseToolCall(input2, "PreToolUse"), context);
-        return { code: 0, stdout: reason === null ? "" : deny(reason), stderr: "" };
+        let call = parseToolCall(input2, "PreToolUse"), reason = pre(call, context);
+        return rememberMode(call, context), { code: 0, stdout: reason === null ? "" : deny(reason), stderr: "" };
       }
       case "post":
         post(parseToolCall(input2, "PostToolUse"), context);
@@ -482,12 +516,16 @@ function runGuard(command, input2, env, hostPid) {
       case "post-failure":
         postFailure(parseToolCall(input2, "PostToolUseFailure"), context);
         break;
-      case "permission":
-        setWaiting(parseHook(input2, "PermissionRequest").session_id, context, !0);
+      case "permission": {
+        let hook = parseHook(input2, "PermissionRequest");
+        rememberMode(hook, context), setWaiting(hook.session_id, context, !0);
         break;
-      case "stop":
-        stop(input2, context);
+      }
+      case "stop": {
+        let hook = parseHook(input2, "Stop");
+        rememberMode(hook, context), stop(hook, context);
         break;
+      }
       case "end":
         end(parseHook(input2, "SessionEnd").session_id, context);
         break;
@@ -503,6 +541,13 @@ function deny(reason) {
   return JSON.stringify({
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason }
   });
+}
+function rememberMode({ session_id, raw }, context, begins = !1) {
+  if (!isSubagent(raw))
+    try {
+      writePermissionMode(context.data, session_id, { permissionMode: permissionMode(raw), hostPid: context.hostPid, begins });
+    } catch {
+    }
 }
 function pre(call, context) {
   let unchecked = checkHistory(call, context);
@@ -533,15 +578,15 @@ function pre(call, context) {
     }
   return decide(call, read.state, context.project ?? call.cwd);
 }
-function start(input2, context) {
-  let { session_id, raw } = parseHook(input2, "SessionStart"), source = raw.source;
+function start(hook, context) {
+  let { session_id, raw } = hook, source = raw.source;
   if (source === "compact") {
     let read = readGuardState(context.data, session_id);
     return read.status !== "ok" || read.state.state !== "accepting" && read.state.state !== "question" ? "" : JSON.stringify({
       hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: compactNote(read.state.task_id) }
     });
   }
-  return updateGuardState(context.data, session_id, () => {
+  return rememberMode(hook, context, !0), updateGuardState(context.data, session_id, () => {
     let isNew = source === "startup" || source === "clear";
     updateHistory(context.data, session_id, { start: typeof source == "string" ? source : "", checked: isNew });
   }), "";
@@ -560,9 +605,16 @@ function checkHistory(call, context) {
     ), null;
   }
   let isOwnFile = !isSubagent(call.raw) || basename(String(path)) === `${call.session_id}.jsonl`;
-  return transcript && transcript.length > 0 && isOwnFile && (call.prompt_id === "" || holdsPrompt(transcript, call.prompt_id)) ? (updateGuardState(context.data, call.session_id, () => {
-    updateHistory(context.data, call.session_id, { checked: !0 });
-  }), null) : mayCarryQuestion(call, context) && call.own !== "task_release" ? UNCHECKED : null;
+  if (transcript && transcript.length > 0 && isOwnFile && (call.prompt_id === "" || holdsPrompt(transcript, call.prompt_id))) {
+    try {
+      updateGuardState(context.data, call.session_id, () => {
+        updateHistory(context.data, call.session_id, { checked: !0 });
+      });
+    } catch {
+    }
+    return null;
+  }
+  return mayCarryQuestion(call, context) && call.own !== "task_release" ? UNCHECKED : null;
 }
 function mayCarryQuestion(call, context) {
   let { checked, start: start2 } = readHistory(context.data, call.session_id);
@@ -701,11 +753,11 @@ function handedOver(call, context) {
   }), dropOtherSessions(context.data, { taskId: id, keepSession: call.session_id, hostPid: context.hostPid });
 }
 function end(sessionId, context) {
+  deletePermissionMode(context.data, sessionId);
   let read = readGuardState(context.data, sessionId);
   read.status === "ok" && (read.state.state === "task" || read.state.ended_prompt !== "") && deleteGuardState(context.data, sessionId);
 }
-function stop(input2, context) {
-  let { session_id, raw } = parseHook(input2, "Stop");
+function stop({ session_id, raw }, context) {
   isSubagent(raw) || readGuardState(context.data, session_id).status === "ok" && updateGuardState(context.data, session_id, (read) => {
     if (read.status === "ok") {
       if (read.state.state === "closing") {
