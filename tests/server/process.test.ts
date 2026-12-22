@@ -69,6 +69,17 @@ describe("protocol", () => {
   });
 });
 
+describe("tools a client receives", () => {
+  // The guard refuses ToolSearch while a task is being accepted and when its note cannot be read.
+  // The way out must already be loaded then. The others can be searched for, so they do not take up context.
+  it("has only task_release loaded from the start", async () => {
+    const s = await start({ file: release.file, folder });
+    const { tools } = await s.client.listTools();
+    expect(tools.filter((tool) => tool._meta?.["anthropic/alwaysLoad"] === true).map((tool) => tool.name)).toEqual(["task_release"]);
+    await s.close();
+  });
+});
+
 describe("without a ReachPath address", () => {
   it("starts, makes no request and says that it is not configured", async () => {
     const trap = await stub((_request, response) => response.end());

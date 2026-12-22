@@ -409,6 +409,8 @@ export function createTools(options: ToolsOptions) {
           destructiveHint: false,
           openWorldHint: entry.name !== "project_search",
         },
+        // The guard can refuse ToolSearch, and then the way out must not depend on it.
+        ...(entry.name === "task_release" ? { _meta: { "anthropic/alwaysLoad": true } } : {}),
       })),
 
     async call(name: string, args: unknown, context: Context = {}): Promise<ToolResult> {
