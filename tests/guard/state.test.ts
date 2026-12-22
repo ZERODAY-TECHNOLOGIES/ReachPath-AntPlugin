@@ -32,6 +32,7 @@ const state = (over: Partial<GuardState> = {}): GuardState => ({
   waiting: false,
   host_pid: 10,
   ended_prompt: "",
+  accept_calls: [],
   ...over,
 });
 const raw = (id: string, text: string) => {
@@ -73,7 +74,7 @@ describe("read, write, delete", () => {
     expect(readGuardState(data, "s1")).toEqual({ status: "none" });
   });
   it("accepts the documented shape without the added fields", () => {
-    const { waiting: _w, host_pid: _h, ended_prompt: _e, ...documented } = state();
+    const { waiting: _w, host_pid: _h, ended_prompt: _e, accept_calls: _a, ...documented } = state();
     raw("s1", JSON.stringify(documented));
     expect(readGuardState(data, "s1")).toEqual({ status: "ok", state: state({ host_pid: 0 }) });
   });
@@ -137,20 +138,31 @@ describe("update", () => {
 });
 
 describe("cleanup", () => {
-  it("removes only what is older than 7 days", () => {
-    writeGuardState(data, "old", state());
-    writeGuardState(data, "new", state());
-    raw("bad", "{");
-    const day = 86_400_000;
-    const at = (id: string, days: number) => {
-      const t = new Date(Date.now() - days * day);
-      utimesSync(guardFile(data, id), t, t);
-    };
-    at("old", 7.1);
-    at("bad", 8);
-    at("new", 6.9);
-    expect(cleanupGuardStates(data)).toBe(2);
+  const age = (name: string, days: number) => {
+    const t = new Date(Date.now() - days * 86_400_000);
+    utimesSync(join(data, "guard", name), t, t);
+  };
+  it("removes what is older than 7 days and limits nothing", () => {
+    writeGuardState(data, "old", state({ state: "task" }));
+    writeGuardState(data, "new", state({ state: "task" }));
+    writeFileSync(join(data, "guard", "s9.json.ab12.tmp"), "");
+    writeFileSync(join(data, "guard", "s9.lock"), "");
+    writeFileSync(join(data, "guard", "s9.seen"), "");
+    for (const name of ["old.json", "s9.json.ab12.tmp", "s9.lock", "s9.seen"]) age(name, 7.1);
+    age("new.json", 6.9);
+    expect(cleanupGuardStates(data)).toBe(4);
     expect(readdirSync(join(data, "guard"))).toEqual(["new.json"]);
+  });
+  it.each(["question", "accepting", "closing"] as const)("never frees %s by age alone", (name) => {
+    writeGuardState(data, "s1", state({ state: name }));
+    age("s1.json", 400);
+    expect(cleanupGuardStates(data)).toBe(0);
+    expect(readGuardState(data, "s1").status).toBe("ok");
+  });
+  it("keeps what it cannot read, which may be an open question", () => {
+    raw("bad", "{");
+    age("bad.json", 400);
+    expect(cleanupGuardStates(data)).toBe(0);
   });
   it("does nothing without a guard folder", () => expect(cleanupGuardStates(data)).toBe(0));
 });

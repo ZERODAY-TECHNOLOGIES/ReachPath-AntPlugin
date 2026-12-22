@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { checkPath, isSecretName } from "../../src/paths.ts";
+import { checkHandover, checkPath, isSecretName } from "../../src/paths.ts";
 
 // Real files on whatever system runs the tests.
 let base: string;
@@ -121,15 +121,42 @@ describe("refused", () => {
   });
 });
 
+describe("folders above the project", () => {
+  let outer: string;
+  beforeAll(() => {
+    outer = join(base, "secrets-app", ".claude", "worktrees", "x");
+    mkdirSync(join(outer, "docs"), { recursive: true });
+    mkdirSync(join(outer, ".claude", "docs"), { recursive: true });
+    for (const file of ["docs/a.md", "docs/.env", ".claude/docs/a.md"]) writeFileSync(join(outer, file), "x");
+  });
+  it("may be named like secrets", () => {
+    expect(checkPath("docs/a.md", { cwd: outer, roots: [outer] }).ok).toBe(true);
+    expect(checkPath(join(outer, "docs", "a.md"), { cwd: base, roots: [join(outer, "docs")] }).ok).toBe(true);
+    expect(checkHandover("docs/a.md", { projectRoot: outer })).toMatchObject({ ok: true });
+  });
+  it("do not excuse what lies below", () => {
+    expect(checkPath("docs/.env", { cwd: outer, roots: [outer] })).toEqual(refused("secret"));
+    expect(checkPath(join(outer, "docs", ".env"), { cwd: outer, roots: [join(outer, "docs")] })).toEqual(refused("secret"));
+    expect(checkPath("a.md", { cwd: join(outer, ".claude", "docs"), roots: [outer] })).toEqual(refused("secret"));
+  });
+  it("do not let a shared folder lie inside a secret one", () => {
+    expect(checkPath(".claude/docs", { cwd: outer, roots: [outer] })).toEqual(refused("secret"));
+    const roots = [outer, join(outer, ".claude", "docs")];
+    expect(checkPath(".claude/docs/a.md", { cwd: outer, roots })).toEqual(refused("secret"));
+  });
+});
+
 describe("secret names", () => {
   it.each([
+    "prod.env", "PROD.ENV", "prod.env.local", "secret.yaml", "secret", "secret-key.txt", "client_secret_1.json", "app-secrets.yaml",
+    "credential.json", "aws-credentials", "db.secret", ".env.example",
     ".env", ".env.local", ".ENV", ".envrc", ".env.", ".env ", ".Env.Production", "a.pem", "A.PEM", "tls.key", "x.pfx",
     "x.p12", "x.kdbx", "id_rsa", "id_rsa.pub", "id_ed25519", "ID_ED25519_work", "id_ecdsa", "credentials",
     "credentials.json", "Credentials.xml", "secrets", "secrets.yaml", ".git", ".GIT", ".ssh", ".aws", ".azure", ".claude",
     ".npmrc", ".netrc", "_netrc", ".pypirc", ".pgpass", ".git-credentials", "x.ppk", "x.jks", "x.keystore", ".gnupg",
     ".kube", ".docker", ".credentials.json", ".g\u200cit", ".\u017fsh", "a.pem. .",
   ])("%j", (name) => expect(isSecretName(name)).toBe(true));
-  it.each(["a.md", "env", "environment.ts", ".gitignore", ".github", "keys.ts", "monkey", "a.keys", "my-id_rsa.txt", "grid_x", ".", ""])(
+  it.each(["a.md", "env", "environment.ts", ".gitignore", ".github", "keys.ts", "monkey", "a.keys", "my-id_rsa.txt", "grid_x", ".", "", "secretary.md", "accredentials.md", "env.ts", "vite-env.d.ts", "nosecret.md"])(
     "not %j",
     (name) => expect(isSecretName(name)).toBe(false),
   );

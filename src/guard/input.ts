@@ -19,7 +19,7 @@ export interface ToolCall {
   raw: Record<string, unknown>;
 }
 
-const PREFIX = "mcp__plugin_reachpath_reachpath__";
+export const OWN_PREFIX = "mcp__plugin_reachpath_reachpath__";
 const OWN_TOOLS = new Set([
   "tasks_list", "task_accept", "task_progress", "task_ask", "task_answers", "task_finish", "task_release",
   "crm_search", "crm_get", "project_search",
@@ -55,7 +55,7 @@ export function permissionMode(raw: Record<string, unknown>): string {
 }
 
 function ownTool(name: string, raw: Record<string, unknown>): string | null {
-  const short = name.startsWith(PREFIX) ? name.slice(PREFIX.length) : "";
+  const short = name.startsWith(OWN_PREFIX) ? name.slice(OWN_PREFIX.length) : "";
   if (!OWN_TOOLS.has(short)) return null;
   // Another server can be named so that its tools look like ours. Since 2.1.274 Claude Code says where it came from.
   if ("mcp_server" in raw) {

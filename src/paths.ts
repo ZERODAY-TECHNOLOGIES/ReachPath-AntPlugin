@@ -56,10 +56,16 @@ export function checkPath(input: unknown, options: CheckPathOptions): PathResult
   }
   if (/^[\\/]{2}/.test(realPath)) return refuse("network");
 
-  if (!options.roots.some((root) => rootContains(root, realPath, path, platform, fs))) return refuse("outside");
+  const roots = options.roots.flatMap((root) => realRoot(root, path, fs)).filter((root) => isInside(realPath, root, platform));
+  if (roots.length === 0) return refuse("outside");
+  // Only what lies below a root counts: the project itself may stand in a folder named like a secret.
+  // With roots inside one another the outer one counts too, so a shared folder cannot lie in a secret one.
   // Split on both slashes everywhere: refusing an odd Linux name costs less than missing a secret.
-  if (`${asked}/${realPath}`.split(/[\\/]/).some(isSecretName)) return refuse("secret");
-  if (hidesBehindShortName(realPath, path, platform, fs)) return refuse("secret");
+  const depth = Math.min(...roots.map((root) => segments(root, platform).length));
+  const below = segments(realPath, platform).slice(depth);
+  const typed = path.isAbsolute(input as string) ? belowAny([...roots, ...options.roots, options.cwd], asked, platform) : [input as string];
+  if ([...below, ...typed].flatMap((part) => part.split(/[\\/]/)).some(isSecretName)) return refuse("secret");
+  if (hidesBehindShortName(realPath, below.length, path, platform, fs)) return refuse("secret");
   return { ok: true, realPath };
 }
 
@@ -123,7 +129,9 @@ const SECRET_NAMES = new Set([
   ".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials",
 ]);
 const SECRET_STARTS = [".env", "id_", "credentials", "secrets", ".credentials", ".secrets"];
-const SECRET_ENDS = [".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"];
+// client_secret_1.json, app-secrets.yaml, secret.yaml; but not secretary.md.
+const SECRET_WORD = /(^|[._-])(secrets?|credentials?)([._-]|$)/;
+const SECRET_ENDS = [".env", ".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"];
 
 /** Judges one file or folder name, on every system the way the least strict disk would match it. */
 export function isSecretName(name: string): boolean {
@@ -134,6 +142,8 @@ export function isSecretName(name: string): boolean {
     .replace(/[. ]+$/, "");
   return (
     SECRET_NAMES.has(plain) ||
+    SECRET_WORD.test(plain) ||
+    plain.includes(".env.") ||
     SECRET_STARTS.some((start) => plain.startsWith(start)) ||
     SECRET_ENDS.some((end) => plain.endsWith(end))
   );
@@ -161,21 +171,33 @@ function checkSpelling(input: unknown, platform: NodeJS.Platform): PathRefusal |
   return rest.split(/[\\/]/).some(doubtful) ? "invalid" : null;
 }
 
-function rootContains(root: string, realPath: string, path: typeof posix, platform: NodeJS.Platform, fs: PathFs): boolean {
-  if (!path.isAbsolute(root)) return false;
+function realRoot(root: string, path: typeof posix, fs: PathFs): string[] {
+  if (!path.isAbsolute(root)) return [];
   try {
-    return isInside(realPath, fs.realpath(root), platform);
+    return [fs.realpath(root)];
   } catch {
-    return false;
+    return [];
   }
+}
+
+/** The part of an absolute path below the first folder that contains it, or all of it. */
+function belowAny(folders: readonly string[], asked: string, platform: NodeJS.Platform): string[] {
+  const folder = folders.find((candidate) => isInside(asked, candidate, platform));
+  return segments(asked, platform).slice(folder === undefined ? 0 : segments(folder, platform).length);
 }
 
 /**
  * Through WSL, a Windows disk opens .env as ENV~1 while its real path keeps the short name.
  * A name like that counts only if its folder lists it.
  */
-function hidesBehindShortName(realPath: string, path: typeof posix, platform: NodeJS.Platform, fs: PathFs): boolean {
-  for (let at = realPath; at !== path.dirname(at); at = path.dirname(at)) {
+function hidesBehindShortName(
+  realPath: string,
+  levels: number,
+  path: typeof posix,
+  platform: NodeJS.Platform,
+  fs: PathFs,
+): boolean {
+  for (let at = realPath, level = 0; level < levels; at = path.dirname(at), level += 1) {
     if (!/~\d/.test(path.basename(at))) continue;
     try {
       const wanted = comparable(path.basename(at), platform);

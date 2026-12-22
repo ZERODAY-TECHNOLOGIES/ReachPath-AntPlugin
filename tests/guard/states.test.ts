@@ -201,13 +201,13 @@ describe.each([
     w.stop();
     expect(w.stateName()).toBe("none");
   });
-  it("is not touched by the other events, except the end of the session", () => {
+  it("is not touched by the other events, not even the end of the session", () => {
     w.post(tool("task_finish", { task_id: TASK }), { ok: true });
     w.fail(tool("task_finish", { task_id: TASK }), "task_closed");
     w.run("permission", w.body("PermissionRequest", { tool_name: "Bash", tool_input: {} }));
     w.stop();
     expect(w.stateName()).toBe("unreadable");
     w.run("end", w.body("SessionEnd", { reason: "other" }));
-    expect(w.stateName()).toBe("none");
+    expect(w.stateName()).toBe("unreadable");
   });
 });

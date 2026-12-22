@@ -92,7 +92,7 @@ describe("at the same time", () => {
     const through = ids.filter((_, index) => results[index]?.code === 0 && results[index]?.stdout === "");
     expect(through).toHaveLength(1);
     expect(w.read()).toMatchObject({ status: "ok", state: { state: "accepting", task_id: through[0] } });
-    expect(readdirSync(join(w.data, "guard"))).toEqual([`${w.session}.json`]);
+    expect(readdirSync(join(w.data, "guard"))).toEqual([`${w.session}.json`, `${w.session}.seen`]);
   });
   it("a failed call never frees the question another call brought", async () => {
     for (let round = 0; round < 8; round += 1) {

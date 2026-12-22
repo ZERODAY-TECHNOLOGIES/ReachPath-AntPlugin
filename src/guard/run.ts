@@ -2,14 +2,18 @@
 import { statSync } from "node:fs";
 import {
   GUARD_VERSION,
+  addSeen,
   deleteGuardState,
+  listGuardStates,
   readGuardState,
+  readSeen,
   updateGuardState,
   type GuardState,
   type GuardStateName,
 } from "../guard-state.ts";
 import { checkPath } from "../paths.ts";
 import { parseHook, parseToolCall, parseToolResult, permissionMode, promptId, type ToolCall } from "./input.ts";
+import { callResult, carriesTask, holdsPrompt, readTranscript } from "./transcript.ts";
 import { isSafePattern, mayHoldSecrets } from "./search.ts";
 
 export interface GuardOutcome {
@@ -68,8 +72,7 @@ export function runGuard(
         stop(input, context);
         break;
       case "end":
-        // No lock: Claude Code gives this event little time, and the session is over.
-        deleteGuardState(context.data, parseHook(input, "SessionEnd").session_id);
+        end(parseHook(input, "SessionEnd").session_id, context);
         break;
       default:
         return { code: 2, stdout: "", stderr: FAILED };
@@ -90,42 +93,109 @@ function deny(reason: string): string {
 
 /** Null lets the call go on to Claude Code's own permission rules. */
 function pre(call: ToolCall, context: Context): string | null {
+  inherit(call, context);
+  settleAccept(call, context);
   if (call.own === "task_accept") return preAccept(call, context);
   const read = readGuardState(context.data, call.session_id);
   if (read.status === "none") return null;
   if (read.status === "unreadable") return call.own === "task_release" ? null : UNREADABLE;
   if (turnIsOver(call, read.state)) {
     // A subagent of an earlier prompt may go on, but only the window's own next prompt ends the limits.
-    if (!isSubagent(call.raw)) updateGuardState(context.data, call.session_id, (again) =>
-      again.status === "ok" && turnIsOver(call, again.state) ? null : undefined);
+    if (!isSubagent(call.raw)) {
+      updateGuardState(context.data, call.session_id, (again) =>
+        again.status === "ok" && turnIsOver(call, again.state) ? null : undefined,
+      );
+    }
     return null;
   }
-  if (read.state.waiting) {
+  if (read.state.waiting || read.state.host_pid !== context.hostPid) {
     try {
-      setWaiting(call.session_id, context, false);
+      updateGuardState(context.data, call.session_id, (again) =>
+        again.status === "ok" ? { ...again.state, waiting: false, host_pid: context.hostPid, updated_at: now() } : undefined,
+      );
     } catch {
-      // Only a label shown in ReachPath; the decision does not depend on it.
+      // Only what the server reports about the window; the decision does not depend on it.
     }
   }
   return decide(call, read.state, context.project ?? call.cwd);
 }
 
+/**
+ * A forked conversation has a new session id and no file, but may carry the text of a question that another file
+ * still limits. Claude Code does not name the parent, so the conversation itself is searched, once per question.
+ */
+function inherit(call: ToolCall, context: Context): void {
+  if (readGuardState(context.data, call.session_id).status !== "none") return;
+  const others = listGuardStates(context.data).filter(
+    ({ sessionId, state }) => sessionId !== call.session_id && state.state !== "task" && state.ended_prompt === "",
+  );
+  if (others.length === 0) return;
+  const seen = readSeen(context.data, call.session_id);
+  const open = others.filter(({ state }) => !seen.includes(state.task_id));
+  if (open.length === 0) return;
+  const transcript = readTranscript(call.raw["transcript_path"]);
+  if (transcript === null) return;
+
+  const carried = open.find(({ state }) => carriesTask(transcript, state.task_id));
+  if (carried) {
+    updateGuardState(context.data, call.session_id, (read) =>
+      read.status === "none" ? { ...carried.state, waiting: false, host_pid: context.hostPid, updated_at: now() } : undefined,
+    );
+    addSeen(context.data, call.session_id, [carried.state.task_id]);
+  } else if (holdsPrompt(transcript, call.prompt_id)) {
+    // Claude Code writes in order, so everything before the current prompt has been searched.
+    addSeen(context.data, call.session_id, open.map(({ state }) => state.task_id));
+  }
+}
+
+/**
+ * Leaves `accepting` when no hook reported how the call ended: Claude Code runs none after a declined permission
+ * prompt or an interrupt. Its recorded result decides. Without one the call may still be running, and nothing changes.
+ */
+function settleAccept(call: ToolCall, context: Context): void {
+  const before = readGuardState(context.data, call.session_id);
+  if (before.status !== "ok" || before.state.state !== "accepting" || before.state.accept_calls.length === 0) return;
+  const transcript = readTranscript(call.raw["transcript_path"]);
+  if (transcript === null) return;
+  updateGuardState(context.data, call.session_id, (read) => {
+    if (read.status !== "ok" || read.state.state !== "accepting") return undefined;
+    const results = read.state.accept_calls.map((id) => callResult(transcript, id));
+    const arrived = results.find((result) => result.status === "ok");
+    if (arrived?.status === "ok") return acceptedState(read.state.task_id, arrived.answer, call, context);
+    return results.length > 0 && results.every((result) => result.status === "error") ? null : undefined;
+  });
+}
+
 function preAccept(call: ToolCall, context: Context): string | null {
   const id = call.tool_input["task_id"];
   if (typeof id !== "string" || !TASK_ID.test(id)) return "This is not a ReachPath task id. Use one from tasks_list.";
+  const callId = call.raw["tool_use_id"];
+  // A call without an id can never be settled from the conversation; "" stands for it.
+  const calls = [typeof callId === "string" ? callId : ""];
   let refusal: string | null = null;
   updateGuardState(context.data, call.session_id, (read) => {
     if (read.status === "unreadable") {
       refusal = UNREADABLE;
       return undefined;
     }
-    if (read.status === "none" || turnIsOver(call, read.state)) return newState("accepting", id, [], call, context);
+    if (read.status === "none" || turnIsOver(call, read.state)) {
+      return { ...newState("accepting", id, [], call, context), accept_calls: calls };
+    }
     if (read.state.state === "closing") refusal = CLOSING;
     else if (read.state.task_id !== id) refusal = read.state.state === "accepting" ? accepting(read.state.task_id) : busy(read.state.task_id);
     // The same task again changes nothing: a failed call must not free a window that already has the text.
-    else return { ...read.state, permission_mode: call.permission_mode, updated_at: now() };
+    else {
+      return {
+        ...read.state,
+        permission_mode: call.permission_mode,
+        host_pid: context.hostPid,
+        updated_at: now(),
+        accept_calls: [...read.state.accept_calls, ...calls],
+      };
+    }
     return undefined;
   });
+  if (refusal === null) addSeen(context.data, call.session_id, [id]);
   return refusal;
 }
 
@@ -190,11 +260,16 @@ function accepted(call: ToolCall, context: Context, result: Record<string, unkno
     if (read.status === "unreadable") return undefined;
     if (result?.["kind"] === "task") {
       const free = read.status === "none" || (read.state.task_id === id && (read.state.state === "accepting" || read.state.state === "task"));
-      return free ? newState("task", id, [], call, context) : undefined;
+      return free ? acceptedState(id, result, call, context) : undefined;
     }
-    // Anything that is not clearly a task is guarded as a question.
-    return newState("question", id, readRoots(result?.["read_roots"], context.project ?? call.cwd), call, context);
+    return acceptedState(id, result, call, context);
   });
+}
+
+/** Anything that is not clearly a task is guarded as a question. */
+function acceptedState(id: string, result: Record<string, unknown> | null, call: ToolCall, context: Context): GuardState {
+  if (result?.["kind"] === "task") return newState("task", id, [], call, context);
+  return newState("question", id, readRoots(result?.["read_roots"], context.project ?? call.cwd), call, context);
 }
 
 function failed(call: ToolCall, context: Context, code: unknown): void {
@@ -216,6 +291,14 @@ function handedOver(call: ToolCall, context: Context): void {
     if (read.state.task_id !== id) return undefined;
     return read.state.state === "task" ? null : { ...read.state, state: "closing", waiting: false, updated_at: now() };
   });
+}
+
+/** The conversation can be resumed later, so whatever still limits it stays. */
+function end(sessionId: string, context: Context): void {
+  const read = readGuardState(context.data, sessionId);
+  if (read.status !== "ok") return;
+  // No lock: Claude Code gives this event little time, and the session is over.
+  if (read.state.state === "task" || read.state.ended_prompt !== "") deleteGuardState(context.data, sessionId);
 }
 
 function stop(input: string, context: Context): void {
@@ -266,6 +349,7 @@ function newState(state: GuardStateName, id: string, roots: string[], call: Tool
     waiting: false,
     host_pid: context.hostPid,
     ended_prompt: "",
+    accept_calls: [],
   };
 }
 

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, symlinkSync } from "node:fs";
+import { existsSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { OTHER, TASK, Window, tool, type Call } from "./helpers.ts";
@@ -263,16 +263,41 @@ describe("what the server reads", () => {
 });
 
 describe("the end of the session", () => {
-  it("deletes the file and leaves other windows alone", () => {
-    w.accept("question");
-    w.session = "session-2";
+  const end = (reason = "prompt_input_exit") => w.run("end", w.body("SessionEnd", { reason }));
+  it("deletes a task's file and leaves other windows alone", () => {
     w.accept("task");
+    w.session = "session-2";
+    w.accept("task", [], OTHER);
     w.session = "session-1";
-    expect(w.run("end", w.body("SessionEnd", { reason: "other" })).code).toBe(0);
-    expect(readdirSync(join(w.data, "guard"))).toEqual(["session-2.json"]);
+    expect(end().code).toBe(0);
+    expect(w.stateName()).toBe("none");
+    w.session = "session-2";
+    expect(w.stateName()).toBe("task");
   });
   it("is quiet when there was never a file", () => {
-    expect(w.run("end", w.body("SessionEnd", { reason: "clear" }))).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(end("clear")).toEqual({ code: 0, stdout: "", stderr: "" });
     expect(existsSync(w.data)).toBe(false);
+  });
+  it.each(["prompt_input_exit", "clear", "resume", "logout", "other"])("keeps an open question limited when the session is resumed (%s)", (reason) => {
+    w.accept("question");
+    expect(end(reason).code).toBe(0);
+    expect(w.refusal({ ...bash, extra: { prompt_id: "p9" } })).not.toBeNull();
+    expect(w.stateName()).toBe("question");
+  });
+  it("keeps an unfinished turn after the hand over limited, and drops a finished one", () => {
+    w.accept("question");
+    w.post(finish, { ok: true });
+    end();
+    expect(w.stateName()).toBe("closing");
+    w.stop({ prompt_id: "p1" });
+    end();
+    expect(w.stateName()).toBe("none");
+  });
+  it("lets the server of the resumed window find the file again", () => {
+    w.accept("question");
+    end();
+    w.hostPid = 5151;
+    w.refusal(bash);
+    expect(w.read()).toMatchObject({ state: { state: "question", host_pid: 5151 } });
   });
 });

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGuard, type GuardOutcome } from "../../src/guard/run.ts";
@@ -26,6 +26,7 @@ export class Window {
   readonly data = join(this.base, "data");
   readonly project = join(this.base, "demo");
   session = "session-1";
+  hostPid = 4242;
 
   constructor() {
     for (const dir of ["docs/deep", "src", ".git", "mixed"]) mkdirSync(join(this.project, dir), { recursive: true });
@@ -43,12 +44,26 @@ export class Window {
   body(event: string, fields: Record<string, unknown> = {}): string {
     return JSON.stringify({
       session_id: this.session,
-      transcript_path: join(this.base, "t.jsonl"),
+      transcript_path: this.transcript(),
       cwd: this.project,
       permission_mode: "default",
       hook_event_name: event,
       ...fields,
     });
+  }
+  transcript(session = this.session): string {
+    return join(this.base, `${session}.jsonl`);
+  }
+  /** Adds what Claude Code writes when a call was made and, unless pending, when it was answered. */
+  record(call: Call, answer: "ok" | "error" | "pending", text: unknown = { ok: true, kind: "question", read_roots: ["docs"] }, id = "toolu_1") {
+    const line = (value: unknown) => appendFileSync(this.transcript(), `${JSON.stringify(value)}\n`);
+    line({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: call.tool, input: call.input }] } });
+    if (answer === "pending") return;
+    const content = answer === "ok" ? [{ type: "text", text: JSON.stringify(text) }] : "The user doesn't want to proceed with this tool use.";
+    line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, ...(answer === "error" ? { is_error: true } : {}) }] } });
+  }
+  prompt(promptId: string, text = "hello") {
+    appendFileSync(this.transcript(), `${JSON.stringify({ type: "user", promptId, message: { role: "user", content: text } })}\n`);
   }
   private toolFields(call: Call): Record<string, unknown> {
     return {
@@ -60,7 +75,7 @@ export class Window {
     };
   }
   run(command: string, body: string): GuardOutcome {
-    return runGuard(command, body, this.env, 4242);
+    return runGuard(command, body, this.env, this.hostPid);
   }
   pre(call: Call): GuardOutcome {
     return this.run("pre", this.body("PreToolUse", this.toolFields(call)));
@@ -112,6 +127,7 @@ export class Window {
       waiting: false,
       host_pid: 4242,
       ended_prompt: "",
+      accept_calls: ["toolu_1"],
       ...state,
     });
   }

@@ -24,6 +24,8 @@ export interface GuardState {
   host_pid: number;
   /** While closing: the prompt whose turn was seen to stop, or "". The limits fall with the next prompt. */
   ended_prompt: string;
+  /** The task_accept calls let through, whose results tell whether the text ever arrived. */
+  accept_calls: string[];
 }
 
 export type GuardRead =
@@ -68,12 +70,12 @@ export function readGuardState(dataDir: string, sessionId: string): GuardRead {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return { status: "unreadable", reason: "corrupt" };
   const raw = value as Record<string, unknown>;
   if (raw["v"] !== GUARD_VERSION) return { status: "unreadable", reason: "version" };
-  const { state, task_id, read_roots, permission_mode, updated_at, waiting = false, host_pid = 0, ended_prompt = "" } = raw;
+  const { state, task_id, read_roots, permission_mode, updated_at, waiting = false, host_pid = 0, ended_prompt = "", accept_calls = [] } = raw;
   if (
     !STATES.some((name) => name === state) ||
     typeof task_id !== "string" ||
-    !Array.isArray(read_roots) ||
-    !read_roots.every((root) => typeof root === "string") ||
+    !isTextList(read_roots) ||
+    !isTextList(accept_calls) ||
     typeof permission_mode !== "string" ||
     typeof updated_at !== "string" ||
     typeof waiting !== "boolean" ||
@@ -88,22 +90,26 @@ export function readGuardState(dataDir: string, sessionId: string): GuardRead {
       v: GUARD_VERSION,
       state: state as GuardStateName,
       task_id,
-      read_roots: read_roots as string[],
+      read_roots,
       permission_mode,
       updated_at,
       waiting,
       host_pid,
       ended_prompt,
+      accept_calls,
     },
   };
 }
 
 export function writeGuardState(dataDir: string, sessionId: string, state: GuardState): void {
-  const target = guardFile(dataDir, sessionId);
+  writeWhole(dataDir, guardFile(dataDir, sessionId), state);
+}
+
+function writeWhole(dataDir: string, target: string, value: unknown): void {
   mkdirSync(guardDir(dataDir), { recursive: true, mode: 0o700 });
   const temporary = `${target}.${randomBytes(8).toString("hex")}.tmp`;
   try {
-    writeFileSync(temporary, JSON.stringify(state), { flag: "wx", mode: 0o600 });
+    writeFileSync(temporary, JSON.stringify(value), { flag: "wx", mode: 0o600 });
     // On Windows another process holding the file for a moment makes the rename fail.
     retryWhileHeld(() => renameSync(temporary, target));
   } catch (error) {
@@ -140,7 +146,46 @@ export function updateGuardState(
   }
 }
 
-/** Deletes what windows closed long ago left behind. Call it when the MCP server starts. */
+/** Every window whose file can be read. */
+export function listGuardStates(dataDir: string): { sessionId: string; state: GuardState }[] {
+  let names: string[];
+  try {
+    names = readdirSync(guardDir(dataDir));
+  } catch {
+    return [];
+  }
+  return names.flatMap((name) => {
+    const sessionId = name.endsWith(".json") ? name.slice(0, -5) : "";
+    if (!isSessionId(sessionId)) return [];
+    const read = readGuardState(dataDir, sessionId);
+    return read.status === "ok" ? [{ sessionId, state: read.state }] : [];
+  });
+}
+
+/** Task ids already settled for a session: accepted by it, inherited by it, or known not to be in its conversation. */
+export function readSeen(dataDir: string, sessionId: string): string[] {
+  try {
+    const value: unknown = JSON.parse(readFileSync(seenFile(dataDir, sessionId), "utf8"));
+    return isTextList(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+export function addSeen(dataDir: string, sessionId: string, taskIds: readonly string[]): void {
+  const seen = readSeen(dataDir, sessionId);
+  const added = taskIds.filter((id) => !seen.includes(id));
+  if (added.length > 0) writeWhole(dataDir, seenFile(dataDir, sessionId), [...seen, ...added]);
+}
+
+function seenFile(dataDir: string, sessionId: string): string {
+  return guardFile(dataDir, sessionId).replace(/json$/, "seen");
+}
+
+/**
+ * Deletes what windows closed long ago left behind. Call it when the MCP server starts.
+ * A file that limits something, or cannot be read, stays whatever its age: its conversation can still be resumed.
+ */
 export function cleanupGuardStates(dataDir: string, now: number = Date.now()): number {
   let names: string[];
   try {
@@ -151,7 +196,12 @@ export function cleanupGuardStates(dataDir: string, now: number = Date.now()): n
   let removed = 0;
   for (const name of names) {
     const path = join(guardDir(dataDir), name);
+    const sessionId = name.endsWith(".json") ? name.slice(0, -5) : "";
     try {
+      if (isSessionId(sessionId)) {
+        const read = readGuardState(dataDir, sessionId);
+        if (read.status !== "ok" || read.state.state !== "task") continue;
+      }
       if (now - statSync(path).mtimeMs <= MAX_AGE_MS) continue;
       rmSync(path, { force: true });
       removed += 1;
@@ -176,27 +226,17 @@ export function findGuardSession(
 ): { sessionId: string; state: GuardState } | null {
   const env = options.env ?? process.env;
   const ppid = options.ppid ?? process.ppid;
-  let names: string[];
-  try {
-    names = readdirSync(guardDir(dataDir));
-  } catch {
-    return null;
-  }
-  const found: { sessionId: string; state: GuardState }[] = [];
-  for (const name of names) {
-    const sessionId = name.endsWith(".json") ? name.slice(0, -5) : "";
-    if (!isSessionId(sessionId)) continue;
-    const read = readGuardState(dataDir, sessionId);
-    if (read.status !== "ok") continue;
-    if (options.taskId !== undefined && read.state.task_id !== options.taskId) continue;
-    found.push({ sessionId, state: read.state });
-  }
+  const found = listGuardStates(dataDir).filter(({ state }) => options.taskId === undefined || state.task_id === options.taskId);
   const own = found.find((entry) => entry.sessionId === env["CLAUDE_CODE_SESSION_ID"]);
   if (own) return own;
   const siblings = found
     .filter((entry) => entry.state.host_pid === ppid)
     .sort((a, b) => (a.state.updated_at < b.state.updated_at ? 1 : -1));
   return siblings[0] ?? null;
+}
+
+function isTextList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
 function takeLock(lock: string, waitMs: number): void {
