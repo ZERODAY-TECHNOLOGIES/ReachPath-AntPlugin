@@ -24079,7 +24079,8 @@ function readEvent(message) {
 // src/guard-state.ts
 import { closeSync, existsSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync2, readdirSync, renameSync, rmSync, statSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { join as join2 } from "node:path";
-var GUARD_VERSION = 1, STATES = ["accepting", "question", "task", "closing"], SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, DAY_MS = 1440 * 60 * 1e3, MAX_AGE_MS = 7 * DAY_MS, SETTLED_MAX_AGE_MS = 90 * DAY_MS;
+var GUARD_VERSION = 1, STATES = ["accepting", "question", "task", "closing"];
+var SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, DAY_MS = 1440 * 60 * 1e3, MAX_AGE_MS = 7 * DAY_MS, SETTLED_MAX_AGE_MS = 90 * DAY_MS;
 function isSessionId(value) {
   return typeof value == "string" && SESSION_ID.test(value);
 }

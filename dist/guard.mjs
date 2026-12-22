@@ -9,7 +9,7 @@ import { basename } from "node:path";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-var GUARD_VERSION = 1, STATES = ["accepting", "question", "task", "closing"], SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, DAY_MS = 1440 * 60 * 1e3, MAX_AGE_MS = 7 * DAY_MS, SETTLED_MAX_AGE_MS = 90 * DAY_MS, LOCK_ABANDONED_MS = 1e4, LOCK_WAIT_MS = 3e3;
+var GUARD_VERSION = 1, STATES = ["accepting", "question", "task", "closing"], DONE = "*", SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, DAY_MS = 1440 * 60 * 1e3, MAX_AGE_MS = 7 * DAY_MS, SETTLED_MAX_AGE_MS = 90 * DAY_MS, LOCK_ABANDONED_MS = 1e4, LOCK_WAIT_MS = 3e3;
 function isSessionId(value) {
   return typeof value == "string" && SESSION_ID.test(value);
 }
@@ -153,6 +153,17 @@ function endPermissionMode(dataDir, sessionId) {
     }
 }
 var CALL_MAX_AGE_MS = 600 * 1e3;
+function isRunning(pid) {
+  if (pid <= 0) return !1;
+  try {
+    return process.kill(pid, 0), !0;
+  } catch (error) {
+    return error.code !== "ESRCH";
+  }
+}
+function stillLimited(others2) {
+  return Object.fromEntries(Object.entries(others2).filter(([pid, ended]) => ended !== DONE && isRunning(Number(pid))));
+}
 function dropOtherSessions(dataDir, options) {
   let { taskId, keepSession, hostPid } = options;
   if (hostPid <= 0) return;
@@ -160,6 +171,7 @@ function dropOtherSessions(dataDir, options) {
   for (let { sessionId, state } of listGuardStates(dataDir))
     sessionId === keepSession || !matches(state) || updateGuardState(dataDir, sessionId, (read) => {
       if (!(read.status !== "ok" || !matches(read.state))) {
+        if (Object.keys(stillLimited(read.state.others)).length > 0) return { ...read.state, host_left: !0 };
         if (read.state.state === "question" || read.state.state === "accepting") {
           let { tasks, left } = readHistory(dataDir, sessionId);
           updateHistory(dataDir, sessionId, {
@@ -533,7 +545,7 @@ function mayHoldSecrets(directory, maxEntries = MAX_ENTRIES) {
 
 // src/guard/run.ts
 var HISTORY_WAIT_MS = 1500, FAILED = "ReachPath's safety check failed. Run /plugin and disable ReachPath to continue without it.", QUESTION = "ReachPath question in progress: only reading in the shared folders is allowed. Answer with task_finish, or use /reachpath:stop.", SEARCH = "ReachPath question in progress: this folder is too large to check or holds files that may not be searched. Search a subfolder, or use Glob and Read.", CLOSING = "This ReachPath question was handed over. Its limits end with this turn: stop here.", UNREADABLE = "ReachPath's guard state cannot be read, so it cannot tell what is allowed. Use /reachpath:stop, or start a new session.", ELSEWHERE = "This conversation is also open in another window, which still has the last ReachPath question in front of it. Close that window first, or start a new session.", unchecked = (source) => "ReachPath cannot read this conversation, so it cannot tell whether a question is open in it. Use /reachpath:stop, or start a new session." + // A copy keeps the text, so this helps only the next ones. A second window on that conversation is the last resort.
-(source === void 0 ? "" : ` Another conversation still holds a question. To keep this from coming back, the user can answer it or type /reachpath:stop in the window where it is open. If no window has it open, claude --resume ${source} in a terminal opens it.`), accepting = (id) => `ReachPath task ${id} is being accepted: only ReachPath tools are allowed. Accept it again, or use /reachpath:stop to leave.`, busy = (id) => `This window already has ReachPath task ${id}. Finish or release it first.`, TASK_ID = /^[A-Za-z0-9_-]{1,64}$/, UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i, NO_ID = "?", DONE = "*";
+(source === void 0 ? "" : ` Another conversation still holds a question. To keep this from coming back, the user can answer it or type /reachpath:stop in the window where it is open. If no window has it open, claude --resume ${source} in a terminal opens it.`), accepting = (id) => `ReachPath task ${id} is being accepted: only ReachPath tools are allowed. Accept it again, or use /reachpath:stop to leave.`, busy = (id) => `This window already has ReachPath task ${id}. Finish or release it first.`, TASK_ID = /^[A-Za-z0-9_-]{1,64}$/, UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i, NO_ID = "?";
 function runGuard(command, input2, env, hostPid, historyWaitMs = HISTORY_WAIT_MS) {
   try {
     let context = { data: env.CLAUDE_PLUGIN_DATA ?? "", project: env.CLAUDE_PROJECT_DIR || void 0, hostPid, historyWaitMs };
@@ -838,8 +850,8 @@ function stop({ session_id, raw }, context) {
   isSubagent(raw) || readGuardState(context.data, session_id).status === "ok" && updateGuardState(context.data, session_id, (read) => {
     if (read.status === "ok") {
       if (read.state.state === "closing") {
-        let ended_prompt = promptId(raw) || NO_ID, mine = seenBy(context.hostPid, read.state);
-        return ended_prompt === NO_ID && mine.ended_prompt === NO_ID && raw.stop_hook_active === !1 ? withoutLimits(mine) : { ...mine, ended_prompt, waiting: !1, updated_at: now() };
+        let ended_prompt = promptId(raw) || NO_ID, mine = seenBy(context.hostPid, read.state), isLater = ended_prompt === NO_ID && mine.ended_prompt === NO_ID && raw.stop_hook_active === !1;
+        return turnIsOver({ prompt_id: promptId(raw) }, mine) ? (updateHistory(context.data, session_id, { checked: !0 }), withoutLimits(mine)) : isLater ? withoutLimits(mine) : { ...mine, ended_prompt, waiting: !1, updated_at: now() };
       }
       return read.state.waiting ? { ...read.state, waiting: !1, updated_at: now() } : void 0;
     }
@@ -852,7 +864,7 @@ function seenBy(pid, state) {
   return !state.host_left && state.host_pid > 0 && (others2[state.host_pid] = state.ended_prompt), { ...state, host_pid: pid, host_left: !1, ended_prompt, others: others2 };
 }
 function withoutLimits(state) {
-  let others2 = Object.fromEntries(Object.entries(state.others).filter(([pid, ended]) => ended !== DONE && isRunning(Number(pid))));
+  let others2 = stillLimited(state.others);
   return Object.keys(others2).length === 0 ? null : { ...state, ended_prompt: DONE, others: others2, updated_at: now() };
 }
 function openedBy(pid, state) {
@@ -868,14 +880,6 @@ function closedBy(pid, state) {
   if (pid === state.host_pid) return { ...state, host_left: !0 };
   let { [pid]: _closed, ...others2 } = state.others;
   return { ...state, others: others2 };
-}
-function isRunning(pid) {
-  if (pid <= 0) return !1;
-  try {
-    return process.kill(pid, 0), !0;
-  } catch (error) {
-    return error.code !== "ESRCH";
-  }
 }
 function turnIsOver(call, state) {
   return state.state === "closing" && state.ended_prompt === DONE ? !0 : state.state === "closing" && !["", NO_ID].includes(state.ended_prompt) && call.prompt_id !== "" && call.prompt_id !== state.ended_prompt;
