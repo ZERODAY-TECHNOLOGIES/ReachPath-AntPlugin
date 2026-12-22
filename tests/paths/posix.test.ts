@@ -146,6 +146,32 @@ describe("folders above the project", () => {
   });
 });
 
+describe("a folder named tokens", () => {
+  const roots = () => [base];
+  const check = (path: string, from = roots()) => checkPath(path, { cwd: base, roots: from });
+  beforeAll(() => {
+    for (const dir of ["ui/tokens/deep", "ui/secrets", "ui/credentials", "ui/api-tokens", "ui/.aws", "ui/plain"]) mkdirSync(join(base, dir), { recursive: true });
+    for (const file of ["ui/tokens/colors.json", "ui/tokens/tokens.json", "ui/tokens/.env", "ui/tokens/deep/a.md", "ui/secrets/a.md", "ui/credentials/a.md", "ui/api-tokens/a.md", "ui/.aws/a.md", "ui/plain/tokens"])
+      writeFileSync(join(base, file), "x");
+  });
+  it.each(["ui/tokens", "ui/tokens/", "ui/tokens/colors.json", "ui/tokens/deep/a.md"])("%s may be read", (path) => {
+    expect(check(path).ok).toBe(true);
+    expect(check(join(base, path)).ok).toBe(true);
+  });
+  it("can be shared itself", () => {
+    expect(check("ui/tokens/colors.json", [join(base, "ui/tokens")]).ok).toBe(true);
+  });
+  it.each(["ui/tokens/tokens.json", "ui/tokens/.env", "ui/plain/tokens", "ui/secrets/a.md", "ui/credentials/a.md", "ui/api-tokens/a.md", "ui/.aws/a.md"])(
+    "%s stays secret",
+    (path) => expect(check(path)).toEqual({ ok: false, reason: "secret" }),
+  );
+  it("is told by the caller who only has a name", () => {
+    expect(isSecretName("Tokens", true)).toBe(false);
+    expect(isSecretName("tokens")).toBe(true);
+    for (const name of ["secrets", "credentials", ".aws", ".ssh", "api-tokens", "passwords"]) expect(isSecretName(name, true), name).toBe(true);
+  });
+});
+
 describe("secret names", () => {
   it.each([
     "prod.env", "PROD.ENV", "prod.env.local", "secret.yaml", "secret", "secret-key.txt", "client_secret_1.json", "app-secrets.yaml",

@@ -36,6 +36,16 @@ describe("folders with secrets", () => {
     writeFileSync(join(dir, "a", "b", "tls.pem"), "");
     expect(mayHoldSecrets(dir)).toBe(true);
   });
+  it("looks into a folder named tokens and judges its files, but not a file of that name", () => {
+    mkdirSync(join(dir, "a", "tokens"));
+    writeFileSync(join(dir, "a", "tokens", "colors.json"), "");
+    expect(mayHoldSecrets(dir)).toBe(false);
+    writeFileSync(join(dir, "a", "tokens", "tokens.json"), "");
+    expect(mayHoldSecrets(dir)).toBe(true);
+    rmSync(join(dir, "a", "tokens"), { recursive: true });
+    writeFileSync(join(dir, "a", "tokens"), "");
+    expect(mayHoldSecrets(dir)).toBe(true);
+  });
   it("does not follow links, as the search does not", () => {
     symlinkSync(dir, join(dir, "a", "loop"), "junction");
     expect(mayHoldSecrets(dir)).toBe(false);

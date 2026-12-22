@@ -64,7 +64,10 @@ export function checkPath(input: unknown, options: CheckPathOptions): PathResult
   const depth = Math.min(...roots.map((root) => segments(root, platform).length));
   const below = segments(realPath, platform).slice(depth);
   const typed = path.isAbsolute(input as string) ? belowAny([...roots, ...options.roots, options.cwd], asked, platform) : [input as string];
-  if ([...below, ...typed].flatMap((part) => part.split(/[\\/]/)).some(isSecretName)) return refuse("secret");
+  // Every name but the last is a folder.
+  const isSecret = (parts: string[]) =>
+    parts.some((part, index) => isSecretName(part, index < parts.length - 1 || (isTokens(part) && isFolder(realPath, fs))));
+  if ([below, typed.flatMap((part) => part.split(/[\\/]/))].some(isSecret)) return refuse("secret");
   if (hidesBehindShortName(realPath, below.length, path, platform, fs)) return refuse("secret");
   return { ok: true, realPath };
 }
@@ -137,13 +140,33 @@ const SECRET_FILE =
 const CODE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|css|scss|sass|less|vue|svelte|html|go|py|rb|rs|java|kt|swift|cs|c|cc|cpp|h|hpp|php|dart|scala)$/;
 const SECRET_ENDS = [".env", ".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"];
 
-/** Judges one file or folder name, on every system the way the least strict disk would match it. */
-export function isSecretName(name: string): boolean {
-  const plain = name
+/** A name on every system the way the least strict disk would match it. */
+function plainName(name: string): string {
+  return name
     .normalize("NFKC")
     .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
     .toLowerCase()
     .replace(/[. ]+$/, "");
+}
+
+/** A folder of this name usually holds design tokens, so its files are judged one by one. A file of this name is not. */
+function isTokens(name: string): boolean {
+  return plainName(name) === "tokens";
+}
+
+function isFolder(realPath: string, fs: PathFs): boolean {
+  try {
+    fs.list(realPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Judges one name. Say whether it is a folder; when that is not known, it is judged as a file, which is stricter. */
+export function isSecretName(name: string, isDirectory = false): boolean {
+  const plain = plainName(name);
+  if (isDirectory && plain === "tokens") return false;
   return (
     SECRET_NAMES.has(plain) ||
     SECRET_WORD.test(plain) ||

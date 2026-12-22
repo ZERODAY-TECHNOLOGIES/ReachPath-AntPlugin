@@ -57,7 +57,7 @@ export function mayHoldSecrets(directory: string, maxEntries: number = MAX_ENTRI
     for (let next = waiting.shift(); next !== undefined; next = waiting.shift()) {
       for (const entry of readdirSync(next, { withFileTypes: true })) {
         seen += 1;
-        if (seen > maxEntries || isSecretName(entry.name)) return true;
+        if (seen > maxEntries || isSecretName(entry.name, entry.isDirectory())) return true;
         // Links are not followed, neither here nor by the search itself.
         if (entry.isDirectory()) waiting.push(join(next, entry.name));
       }
