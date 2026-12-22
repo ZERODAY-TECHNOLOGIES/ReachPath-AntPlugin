@@ -22,8 +22,12 @@ export interface GuardState {
   waiting: boolean;
   /** The Claude Code process, parent of both the hooks and the MCP server; 0 when not known. */
   host_pid: number;
-  /** While closing: the prompt whose turn was seen to stop, "?" when it had no id, or "". The limits fall with the next prompt. */
+  /** While closing: the prompt whose turn was seen to stop in that process, "?" when it had no id, or "". The limits fall with the next prompt. */
   ended_prompt: string;
+  /** That process no longer has this conversation open. */
+  host_left: boolean;
+  /** The other processes that have this conversation open, each with an `ended_prompt` of its own. */
+  others: Record<string, string>;
   /** The task_accept calls let through and not answered yet. Their results tell whether the text ever arrived. */
   accept_calls: string[];
   /** The task_answers calls let through and not answered yet. */
@@ -75,7 +79,7 @@ export function readGuardState(dataDir: string, sessionId: string): GuardRead {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return { status: "unreadable", reason: "corrupt" };
   const raw = value as Record<string, unknown>;
   if (raw["v"] !== GUARD_VERSION) return { status: "unreadable", reason: "version" };
-  const { state, task_id, read_roots, permission_mode, updated_at, waiting = false, host_pid = 0, ended_prompt = "", accept_calls = [], answer_calls = [] } = raw;
+  const { state, task_id, read_roots, permission_mode, updated_at, waiting = false, host_pid = 0, ended_prompt = "", host_left = false, others = {}, accept_calls = [], answer_calls = [] } = raw;
   if (
     !STATES.some((name) => name === state) ||
     typeof task_id !== "string" ||
@@ -86,7 +90,9 @@ export function readGuardState(dataDir: string, sessionId: string): GuardRead {
     typeof updated_at !== "string" ||
     typeof waiting !== "boolean" ||
     typeof host_pid !== "number" ||
-    typeof ended_prompt !== "string"
+    typeof ended_prompt !== "string" ||
+    typeof host_left !== "boolean" ||
+    !isTextMap(others)
   ) {
     return { status: "unreadable", reason: "corrupt" };
   }
@@ -102,6 +108,8 @@ export function readGuardState(dataDir: string, sessionId: string): GuardRead {
       waiting,
       host_pid,
       ended_prompt,
+      host_left,
+      others,
       accept_calls,
       answer_calls,
     },
@@ -413,12 +421,20 @@ export function dropOtherSessions(dataDir: string, options: { taskId: string; ke
     updateGuardState(dataDir, sessionId, (read) => {
       if (read.status !== "ok" || !matches(read.state)) return undefined;
       if (read.state.state === "question" || read.state.state === "accepting") {
-        const { left } = readHistory(dataDir, sessionId);
-        updateHistory(dataDir, sessionId, { left: [...left.filter((id) => id !== taskId), taskId] });
+        const { tasks, left } = readHistory(dataDir, sessionId);
+        // The same question may have been given back there before, and accepted again since.
+        updateHistory(dataDir, sessionId, {
+          tasks: tasks.filter((id) => id !== taskId),
+          left: [...left.filter((id) => id !== taskId), taskId],
+        });
       }
       return null;
     });
   }
+}
+
+function isTextMap(value: unknown): value is Record<string, string> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every((item) => typeof item === "string");
 }
 
 function isTextList(value: unknown): value is string[] {

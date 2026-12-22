@@ -140,6 +140,8 @@ export class Window {
       waiting: false,
       host_pid: 4242,
       ended_prompt: "",
+      host_left: false,
+      others: {},
       accept_calls: ["toolu_1"],
       answer_calls: [],
       ...state,

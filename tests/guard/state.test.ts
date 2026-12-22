@@ -40,6 +40,8 @@ const state = (over: Partial<GuardState> = {}): GuardState => ({
   ended_prompt: "",
   accept_calls: [],
   answer_calls: [],
+  host_left: false,
+  others: {},
   ...over,
 });
 const raw = (id: string, text: string) => {
@@ -81,7 +83,7 @@ describe("read, write, delete", () => {
     expect(readGuardState(data, "s1")).toEqual({ status: "none" });
   });
   it("accepts the documented shape without the added fields", () => {
-    const { waiting: _w, host_pid: _h, ended_prompt: _e, accept_calls: _a, answer_calls: _b, ...documented } = state();
+    const { waiting: _w, host_pid: _h, ended_prompt: _e, accept_calls: _a, answer_calls: _b, host_left: _l, others: _o, ...documented } = state();
     raw("s1", JSON.stringify(documented));
     expect(readGuardState(data, "s1")).toEqual({ status: "ok", state: state({ host_pid: 0 }) });
   });

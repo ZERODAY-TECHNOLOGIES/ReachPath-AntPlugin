@@ -245,10 +245,11 @@ describe("a history that cannot be read yet", () => {
   const bash = at("f1");
   const refused = /cannot read this conversation/;
   const list = at("f1", tool("tasks_list"));
+  const ASKED = "11111111-2222-4333-8444-555555555555";
   /** Another window has a question open. */
   const openQuestion = () => {
     const mine = w.session;
-    session("asked");
+    session(ASKED);
     w.start("startup");
     w.accept("question");
     session(mine);
@@ -280,7 +281,7 @@ describe("a history that cannot be read yet", () => {
     openQuestion();
     session("later");
     w.start("fork");
-    session("asked");
+    session(ASKED);
     w.post(finish, { ok: true });
     w.nextPrompt();
     expect(w.refusal({ tool: "Bash" })).toBeNull();
@@ -318,8 +319,8 @@ describe("a history that cannot be read yet", () => {
       openQuestion();
       session("later");
       w.start("fork");
-      expect(w.refusal(bash)).toContain("claude --resume asked");
-      session("asked");
+      expect(w.refusal(bash)).toContain(`claude --resume ${ASKED}`);
+      session(ASKED);
       w.post(finish, { ok: true });
       w.nextPrompt();
       expect(w.refusal({ tool: "Bash" })).toBeNull();
@@ -329,13 +330,42 @@ describe("a history that cannot be read yet", () => {
       expect(after).toMatch(refused); // this copy still holds the text
       expect(after).not.toContain("claude --resume");
     });
+    it("names only a conversation whose id Claude Code could have made", () => {
+      session("asked; rm");
+      expect(() => w.accept("question")).toThrow();
+      session("asked");
+      w.accept("question");
+      session("later");
+      w.start("fork");
+      expect(w.refusal(bash)).toMatch(refused);
+      expect(w.refusal(bash)).not.toContain("--resume");
+      openQuestion();
+      expect(w.refusal(bash)).toContain(`claude --resume ${ASKED}`);
+    });
+    it("does not send the person to a second window while the first may still be at work", () => {
+      openQuestion();
+      session("later");
+      w.start("fork");
+      expect(w.refusal(bash)).toMatch(/in the window where it is open.*If no window has it open/);
+    });
+    it("does not pass on the word of a subagent's own file", () => {
+      openQuestion();
+      session("later");
+      w.prompt("p0");
+      w.start("resume");
+      writeFileSync(join(w.base, "agent-7.jsonl"), "{}\n");
+      const own = { agent_id: "a7", transcript_path: join(w.base, "agent-7.jsonl") };
+      expect(w.refusal({ ...bash, extra: { ...bash.extra, ...own } })).toMatch(refused);
+      expect(w.refusal(bash)).toBeNull();
+      expect(w.refusal({ ...bash, extra: { ...bash.extra, ...own } })).toBeNull();
+    });
     describe("after a question was given back from another session, as after /clear", () => {
       const release = tool("task_release", { task_id: TASK });
       const forkIsFree = () => {
         session(`fork-${Math.random().toString(36).slice(2)}`);
         w.start("fork");
         const refusal = w.refusal(bash);
-        if (refusal !== null) expect(refusal).toContain("claude --resume asked");
+        if (refusal !== null) expect(refusal).toContain(`claude --resume ${ASKED}`);
         return refusal === null;
       };
       const giveBackElsewhere = () => {
@@ -343,7 +373,7 @@ describe("a history that cannot be read yet", () => {
         session("cleared");
         w.start("clear");
         w.post(release, { ok: true });
-        session("asked");
+        session(ASKED);
         expect(w.stateName()).toBe("none");
       };
       it("refuses a fork, which may be one of the conversation that still has the text", () => {
@@ -369,8 +399,58 @@ describe("a history that cannot be read yet", () => {
         w.stop({ prompt_id: "p7" });
         expect(forkIsFree()).toBe(true);
       });
+      it("also when the same question had been given back there before", () => {
+        session(ASKED);
+        w.start("startup");
+        w.accept("question");
+        w.record(accept, "ok");
+        w.post(release, { ok: true });
+        w.record(release, "ok", { ok: true }, "toolu_2");
+        w.nextPrompt("p2");
+        w.accept("question");
+        w.record(accept, "ok", undefined, "toolu_3");
+        session("cleared");
+        w.start("clear");
+        w.post(release, { ok: true });
+        session(ASKED);
+        w.start("resume");
+        w.prompt("p7");
+        expect(w.refusal(at("p7"))).toMatch(/question in progress/);
+        expect(forkIsFree()).toBe(false);
+        session(ASKED);
+        expect(w.refusal(at("p7", release))).toBeNull();
+        w.fail(release, "not_found");
+        w.stop({ prompt_id: "p7" });
+        expect(forkIsFree()).toBe(true);
+      });
+      it.each(["saved", "not saved"])("until that conversation is searched and never got the text (%s)", (how) => {
+        session(ASKED);
+        w.start("startup");
+        w.prompt("p1");
+        expect(w.refusal(accept)).toBeNull();
+        w.record(accept, "pending");
+        session("cleared");
+        w.start("clear");
+        w.post(release, { ok: true });
+        expect(forkIsFree()).toBe(false);
+        session(ASKED);
+        w.start("resume");
+        if (how === "saved") w.prompt("p7");
+        expect(w.refusal(at("p7"))).toBeNull();
+        expect(forkIsFree()).toBe(true);
+      });
+      it("until it is given back there, also when the conversation cannot be read", () => {
+        giveBackElsewhere();
+        w.start("resume");
+        expect(w.refusal(at("p7"))).toMatch(refused);
+        const unknown = at("p7", tool("task_release", { task_id: "0".repeat(26) }));
+        expect(w.refusal(unknown)).toBeNull();
+        w.fail(unknown, "not_found");
+        w.stop({ prompt_id: "p7" });
+        expect(forkIsFree()).toBe(true);
+      });
       it("does not mark a task, or a question handed over where it was asked", () => {
-        session("asked");
+        session(ASKED);
         w.start("startup");
         w.accept("task");
         session("cleared");
@@ -378,7 +458,7 @@ describe("a history that cannot be read yet", () => {
         w.post(release, { ok: true });
         expect(forkIsFree()).toBe(true);
         openQuestion();
-        session("asked");
+        session(ASKED);
         w.post(finish, { ok: true });
         w.nextPrompt();
         w.refusal({ tool: "Bash" });
@@ -388,7 +468,7 @@ describe("a history that cannot be read yet", () => {
         giveBackElsewhere();
         const age = (days: number) => {
           const t = new Date(Date.now() - days * 86_400_000);
-          utimesSync(join(w.data, "guard", "asked.seen"), t, t);
+          utimesSync(join(w.data, "guard", `${ASKED}.seen`), t, t);
           cleanupGuardStates(w.data);
         };
         age(89);

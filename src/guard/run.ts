@@ -14,6 +14,7 @@ import {
   updateGuardState,
   updateHistory,
   writePermissionMode,
+  type GuardRead,
   type GuardState,
   type GuardStateName,
 } from "../guard-state.ts";
@@ -45,20 +46,28 @@ const SEARCH =
   "ReachPath question in progress: this folder is too large to check or holds files that may not be searched. Search a subfolder, or use Glob and Read.";
 const CLOSING = "This ReachPath question was handed over. Its limits end with this turn: stop here.";
 const UNREADABLE = "ReachPath's guard state cannot be read, so it cannot tell what is allowed. Use /reachpath:stop, or start a new session.";
+const ELSEWHERE =
+  "This conversation is also open in another window, which still has the last ReachPath question in front of it. Close that window first, or start a new session.";
 const unchecked = (source: string | undefined) =>
   "ReachPath cannot read this conversation, so it cannot tell whether a question is open in it. Use /reachpath:stop, or start a new session." +
-  // A copy keeps the text, so this helps only the next ones.
+  // A copy keeps the text, so this helps only the next ones. A second window on that conversation is the last resort.
   (source === undefined
     ? ""
-    : ` Another conversation still holds a question. To keep this from coming back, the user can open that one in a terminal with claude --resume ${source} and type /reachpath:stop there.`);
+    : ` Another conversation still holds a question. To keep this from coming back, the user can answer it or type /reachpath:stop in the window where it is open. If no window has it open, claude --resume ${source} in a terminal opens it.`);
 const accepting = (id: string) =>
   `ReachPath task ${id} is being accepted: only ReachPath tools are allowed. Accept it again, or use /reachpath:stop to leave.`;
 const busy = (id: string) => `This window already has ReachPath task ${id}. Finish or release it first.`;
 
 const TASK_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
+/** What Claude Code uses as a session id. Only such an id is put in a command for the user. */
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 /** Stands for the prompt of a turn that stopped without naming one. */
 const NO_ID = "?";
+
+/** Stands for it in a window that went on to a later prompt: the question no longer limits it. */
+const DONE = "*";
 
 export function runGuard(
   command: string | undefined,
@@ -140,38 +149,43 @@ function pre(call: ToolCall, context: Context): string | null {
   const read = readGuardState(context.data, call.session_id);
   if (read.status === "none") return null;
   if (read.status === "unreadable") return leadsOut(call) ? null : UNREADABLE;
-  if (turnIsOver(call, read.state)) {
+  const state = seenBy(context.hostPid, read.state);
+  if (turnIsOver(call, state)) {
     // A subagent of an earlier prompt may go on, but only the window's own next prompt ends the limits.
     if (!isSubagent(call.raw)) {
       updateGuardState(context.data, call.session_id, (again) => {
-        if (again.status !== "ok" || !turnIsOver(call, again.state)) return undefined;
+        if (again.status !== "ok") return undefined;
+        const mine = seenBy(context.hostPid, again.state);
+        if (!turnIsOver(call, mine)) return undefined;
         updateHistory(context.data, call.session_id, { checked: true });
-        return null;
+        return withoutLimits(mine);
       });
     }
     return null;
   }
-  if (read.state.ended_prompt === NO_ID && call.prompt_id !== "" && !isSubagent(call.raw)) {
+  if (state.ended_prompt === NO_ID && call.prompt_id !== "" && !isSubagent(call.raw)) {
     // It may still be the turn that stopped, so the limits last until a prompt after this one.
-    updateGuardState(context.data, call.session_id, (again) =>
-      again.status === "ok" && again.state.ended_prompt === NO_ID ? { ...again.state, ended_prompt: call.prompt_id } : undefined,
-    );
+    updateGuardState(context.data, call.session_id, (again) => {
+      if (again.status !== "ok") return undefined;
+      const mine = seenBy(context.hostPid, again.state);
+      return mine.ended_prompt === NO_ID ? { ...mine, ended_prompt: call.prompt_id } : undefined;
+    });
   }
   // A subagent can have a permission mode of its own.
-  const permission_mode = isSubagent(call.raw) ? read.state.permission_mode : call.permission_mode;
-  if (read.state.waiting || read.state.host_pid !== context.hostPid || read.state.permission_mode !== permission_mode) {
+  const permission_mode = isSubagent(call.raw) ? state.permission_mode : call.permission_mode;
+  if (state.waiting || state !== read.state || state.permission_mode !== permission_mode) {
     try {
       updateGuardState(context.data, call.session_id, (again) =>
         again.status === "ok"
-          ? { ...again.state, waiting: false, host_pid: context.hostPid, permission_mode, updated_at: now() }
+          ? { ...seenBy(context.hostPid, again.state), waiting: false, permission_mode, updated_at: now() }
           : undefined,
       );
     } catch {
-      // Only what the server reports about the window; the decision does not depend on it.
+      // What the server reports about the window. The other window stays in the file as it was.
     }
   }
   if (call.own === "task_answers") noteAnswersCall(call, context, "starts");
-  return decide(call, read.state, context.project ?? call.cwd);
+  return decide(call, state, context.project ?? call.cwd);
 }
 
 /** Lets the server show answers only for a call that the guard let through in a window it limits. */
@@ -198,7 +212,7 @@ function start(hook: HookInput, context: Context): string {
       hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: compactNote(read.state.task_id) },
     });
   }
-  updateGuardState(context.data, session_id, () => {
+  updateGuardState(context.data, session_id, (read) => {
     const isNew = source === "startup" || source === "clear";
     const before = readHistory(context.data, session_id);
     // A fork that was never searched stays one, however often it is resumed.
@@ -210,7 +224,7 @@ function start(hook: HookInput, context: Context): string {
       waited: "",
       ended: false,
     });
-    return undefined;
+    return read.status === "ok" ? openedBy(context.hostPid, read.state) : undefined;
   });
   // SessionStart does not say the mode, so it is unknown until the next event, not what it was before /clear.
   rememberMode(hook, context, true);
@@ -234,6 +248,7 @@ function checkHistory(call: ToolCall, context: Context): string | null {
   const sources = questionHolders(call.session_id, context);
   const isRisky = history.risky || sources.length > 0;
   const path = call.raw["transcript_path"];
+  const source = sources.find((sessionId) => UUID.test(sessionId));
   // A subagent may have a file of its own, which says nothing about the window.
   const isOwnFile = !isSubagent(call.raw) || basename(String(path)) === `${call.session_id}.jsonl`;
 
@@ -256,13 +271,14 @@ function checkHistory(call: ToolCall, context: Context): string | null {
     const isWhole =
       typeof transcript !== "string" && transcript.length > 0 && (call.prompt_id === "" || holdsPrompt(transcript, call.prompt_id));
     if (isWhole && isOwnFile) {
-      noteHistory(call, context, { checked: true });
+      // Without an open question here, a mark of one is left from an accept that never brought its text.
+      noteHistory(call, context, { checked: true, ...(found === null ? { left: [] } : {}) });
       return null;
     }
     if ((history.start === "" && !isRisky) || leadsOut(call)) return null;
     const before = size(transcript);
     do {
-      if (Date.now() >= deadline) return notWhole(call, context, transcript, { isRisky, source: sources[0], isOwnFile });
+      if (Date.now() >= deadline) return notWhole(call, context, transcript, { isRisky, source, isOwnFile, holdsNone: found === null });
       sleep(20);
       transcript = readTranscript(path);
     } while (size(transcript) === before);
@@ -278,20 +294,21 @@ function notWhole(
   call: ToolCall,
   context: Context,
   transcript: Buffer | string,
-  { isRisky, source, isOwnFile }: { isRisky: boolean; source: string | undefined; isOwnFile: boolean },
+  { isRisky, source, isOwnFile, holdsNone }: { isRisky: boolean; source: string | undefined; isOwnFile: boolean; holdsNone: boolean },
 ): string | null {
   const { start } = readHistory(context.data, call.session_id);
-  const isSearched = typeof transcript !== "string";
+  const isSearched = typeof transcript !== "string" && isOwnFile;
   if (isSearched ? isRisky && start !== "resume" : isRisky || transcript !== "missing" || start !== "fork") {
     noteHistory(call, context, { waited: call.prompt_id });
     return unchecked(source);
   }
-  noteHistory(call, context, isOwnFile ? { checked: true } : { waited: call.prompt_id });
+  const isKnown = isSearched && start === "resume" && holdsNone;
+  noteHistory(call, context, isOwnFile ? { checked: true, ...(isKnown ? { left: [] } : {}) } : { waited: call.prompt_id });
   return null;
 }
 
 /** Only saves work: without it the next call looks again. */
-function noteHistory(call: ToolCall, context: Context, change: { checked: true } | { waited: string }): void {
+function noteHistory(call: ToolCall, context: Context, change: { checked: true; left?: string[] } | { waited: string }): void {
   try {
     updateGuardState(context.data, call.session_id, () => {
       updateHistory(context.data, call.session_id, change);
@@ -347,7 +364,7 @@ function settleAccept(call: ToolCall, context: Context): void {
     const results = read.state.accept_calls.map((id) => ({ id, result: callResult(transcript, id) }));
     const waiting = results.filter(({ result }) => result.status === "pending").map(({ id }) => id);
     for (const { result } of results) {
-      if (result.status === "ok") return acceptedState(read.state.task_id, result.answer, call, context, waiting);
+      if (result.status === "ok") return acceptedState(read.state.task_id, result.answer, call, context, waiting, read);
     }
     return results.length > 0 && waiting.length === 0 ? null : undefined;
   });
@@ -362,21 +379,16 @@ function preAccept(call: ToolCall, context: Context): string | null {
       refusal = UNREADABLE;
       return undefined;
     }
-    if (read.status === "none" || turnIsOver(call, read.state)) {
-      return { ...newState("accepting", id, [], call, context), accept_calls: [callId(call)] };
-    }
-    if (read.state.state === "closing") refusal = CLOSING;
-    else if (read.state.task_id !== id) refusal = read.state.state === "accepting" ? accepting(read.state.task_id) : busy(read.state.task_id);
+    const fresh = () => ({ ...newState("accepting", id, [], call, context), accept_calls: [callId(call)] });
+    if (read.status === "none") return fresh();
+    const state = seenBy(context.hostPid, read.state);
+    if (turnIsOver(call, state)) {
+      if (withoutLimits(state) === null) return fresh();
+      refusal = ELSEWHERE;
+    } else if (state.state === "closing") refusal = CLOSING;
+    else if (state.task_id !== id) refusal = state.state === "accepting" ? accepting(state.task_id) : busy(state.task_id);
     // The same task again changes nothing: a failed call must not free a window that already has the text.
-    else {
-      return {
-        ...read.state,
-        permission_mode: call.permission_mode,
-        host_pid: context.hostPid,
-        updated_at: now(),
-        accept_calls: [...others(read.state, call), callId(call)],
-      };
-    }
+    else return { ...state, permission_mode: call.permission_mode, updated_at: now(), accept_calls: [...others(state, call), callId(call)] };
     return undefined;
   });
   return refusal;
@@ -457,19 +469,21 @@ function accepted(call: ToolCall, context: Context, result: Record<string, unkno
     const waiting = read.status === "ok" && read.state.task_id === id ? others(read.state, call) : [];
     if (result?.["kind"] === "task") {
       const free = read.status === "none" || (read.state.task_id === id && (read.state.state === "accepting" || read.state.state === "task"));
-      return free ? acceptedState(id, result, call, context, waiting) : undefined;
+      return free ? acceptedState(id, result, call, context, waiting, read) : undefined;
     }
-    return acceptedState(id, result, call, context, waiting);
+    return acceptedState(id, result, call, context, waiting, read);
   });
 }
 
 /** Anything that is not clearly a task is guarded as a question. */
 function acceptedState(
-  id: string, result: Record<string, unknown> | null, call: ToolCall, context: Context, waiting: string[],
+  id: string, result: Record<string, unknown> | null, call: ToolCall, context: Context, waiting: string[], before: GuardRead,
 ): GuardState {
   const isTask = result?.["kind"] === "task";
   const roots = isTask ? [] : readRoots(result?.["read_roots"], context.project ?? call.cwd);
-  return { ...newState(isTask ? "task" : "question", id, roots, call, context), accept_calls: waiting };
+  // A question limits every window that has this conversation open.
+  const others = before.status === "ok" ? seenBy(context.hostPid, before.state).others : {};
+  return { ...newState(isTask ? "task" : "question", id, roots, call, context), accept_calls: waiting, others };
 }
 
 function failed(call: ToolCall, context: Context, code: unknown): void {
@@ -489,17 +503,17 @@ function handedOver(call: ToolCall, context: Context): void {
   const id = String(call.tool_input["task_id"]);
   const close = () => newState("closing", id, [], call, context);
   updateGuardState(context.data, call.session_id, (read) => {
+    const { tasks, left } = readHistory(context.data, call.session_id);
+    // A window that cannot tell what it holds gives everything back.
+    const stays = read.status === "ok" ? left.filter((other) => other !== id) : call.own === "task_release" ? [] : left;
+    if (stays.length < left.length) updateHistory(context.data, call.session_id, { left: stays });
     // The way out for a person whose window cannot be checked.
     if (read.status === "none") return call.own === "task_release" && mayCarryQuestion(call, context) ? close() : undefined;
     if (read.status === "unreadable") return call.own === "task_release" ? close() : undefined;
     if (read.state.task_id !== id) return undefined;
     if (read.state.state === "task") return null;
-    const { tasks, left } = readHistory(context.data, call.session_id);
-    updateHistory(context.data, call.session_id, {
-      tasks: tasks.includes(id) ? tasks : [...tasks, id],
-      left: left.filter((other) => other !== id),
-    });
-    return { ...read.state, state: "closing", waiting: false, updated_at: now() };
+    if (!tasks.includes(id)) updateHistory(context.data, call.session_id, { tasks: [...tasks, id] });
+    return { ...seenBy(context.hostPid, read.state), state: "closing", waiting: false, updated_at: now() };
   });
   dropOtherSessions(context.data, { taskId: id, keepSession: call.session_id, hostPid: context.hostPid });
 }
@@ -509,8 +523,9 @@ function end(sessionId: string, context: Context): void {
   endPermissionMode(context.data, sessionId);
   const read = readGuardState(context.data, sessionId);
   if (read.status !== "ok") return;
-  // No lock: Claude Code gives this event little time, and the session is over.
-  if (read.state.state === "task" || read.state.ended_prompt !== "") deleteGuardState(context.data, sessionId);
+  if (read.state.state === "task") return deleteGuardState(context.data, sessionId);
+  // Claude Code gives this event little time.
+  updateGuardState(context.data, sessionId, (again) => (again.status === "ok" ? closedBy(context.hostPid, again.state) : undefined), { waitMs: 500 });
 }
 
 function stop({ session_id, raw }: HookInput, context: Context): void {
@@ -523,14 +538,63 @@ function stop({ session_id, raw }: HookInput, context: Context): void {
       // Another Stop hook can still send the model back to work under the same prompt.
       const ended_prompt = promptId(raw) || NO_ID;
       // Without any ids, a second stop that no Stop hook caused is the end of a later turn.
-      const isLater = ended_prompt === NO_ID && read.state.ended_prompt === NO_ID && raw["stop_hook_active"] === false;
-      return isLater ? null : { ...read.state, ended_prompt, waiting: false, updated_at: now() };
+      const mine = seenBy(context.hostPid, read.state);
+      const isLater = ended_prompt === NO_ID && mine.ended_prompt === NO_ID && raw["stop_hook_active"] === false;
+      return isLater ? withoutLimits(mine) : { ...mine, ended_prompt, waiting: false, updated_at: now() };
     }
     return read.state.waiting ? { ...read.state, waiting: false, updated_at: now() } : undefined;
   });
 }
 
+/** The state as this process sees it: `ended_prompt` is its own, and the process that wrote last joins the others. */
+function seenBy(pid: number, state: GuardState): GuardState {
+  if (state.host_pid === pid) return state.host_left ? { ...state, host_left: false } : state;
+  // With no other window left, this is the same one in a new process.
+  const isAlone = !(pid in state.others) && ![state.host_pid, ...Object.keys(state.others).map(Number)].some(isRunning);
+  if (isAlone) return { ...state, host_pid: pid, host_left: false, others: {} };
+  const { [pid]: ended_prompt = "", ...others } = state.others;
+  if (!state.host_left && state.host_pid > 0) others[state.host_pid] = state.ended_prompt;
+  return { ...state, host_pid: pid, host_left: false, ended_prompt, others };
+}
+
+/** What stays when this process is free of the question: null, unless another window is still in the turn that held it. */
+function withoutLimits(state: GuardState): GuardState | null {
+  const others = Object.fromEntries(Object.entries(state.others).filter(([pid, ended]) => ended !== DONE && isRunning(Number(pid))));
+  return Object.keys(others).length === 0 ? null : { ...state, ended_prompt: DONE, others, updated_at: now() };
+}
+
+/** A question limits a second window from its start, whether or not it makes a call before the first hands it over. */
+function openedBy(pid: number, state: GuardState): GuardState | undefined {
+  if (state.state !== "accepting" && state.state !== "question") return undefined;
+  if (pid === state.host_pid) return state.host_left ? { ...state, host_left: false } : undefined;
+  return { ...state, others: { ...state.others, [pid]: "" } };
+}
+
+function closedBy(pid: number, state: GuardState): GuardState | null | undefined {
+  if (pid !== state.host_pid && !(pid in state.others)) return undefined;
+  if (state.state === "closing") {
+    const mine = seenBy(pid, state);
+    const next = mine.ended_prompt === "" ? mine : withoutLimits(mine);
+    return next && { ...next, host_left: true };
+  }
+  if (pid === state.host_pid) return { ...state, host_left: true };
+  const { [pid]: _closed, ...others } = state.others;
+  return { ...state, others };
+}
+
+/** A process id used again by another program only keeps the limits longer. */
+function isRunning(pid: number): boolean {
+  if (pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
 function turnIsOver(call: ToolCall, state: GuardState): boolean {
+  if (state.state === "closing" && state.ended_prompt === DONE) return true;
   return state.state === "closing" && !["", NO_ID].includes(state.ended_prompt) && call.prompt_id !== "" && call.prompt_id !== state.ended_prompt;
 }
 
@@ -558,6 +622,8 @@ function newState(state: GuardStateName, id: string, roots: string[], call: Tool
     waiting: false,
     host_pid: context.hostPid,
     ended_prompt: "",
+    host_left: false,
+    others: {},
     accept_calls: [],
     answer_calls: [],
   };
