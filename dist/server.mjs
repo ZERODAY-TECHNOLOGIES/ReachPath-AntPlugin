@@ -24077,7 +24077,7 @@ function readEvent(message) {
 }
 
 // src/guard-state.ts
-import { closeSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync2, readdirSync, renameSync, rmSync, statSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { closeSync, existsSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync2, readdirSync, renameSync, rmSync, statSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { join as join2 } from "node:path";
 var GUARD_VERSION = 1, STATES = ["accepting", "question", "task", "closing"], SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, DAY_MS = 1440 * 60 * 1e3, MAX_AGE_MS = 7 * DAY_MS, SETTLED_MAX_AGE_MS = 90 * DAY_MS;
 function isSessionId(value) {
@@ -24107,8 +24107,8 @@ function readGuardState(dataDir, sessionId) {
   if (typeof value != "object" || value === null || Array.isArray(value)) return { status: "unreadable", reason: "corrupt" };
   let raw = value;
   if (raw.v !== GUARD_VERSION) return { status: "unreadable", reason: "version" };
-  let { state, task_id, read_roots, permission_mode, updated_at, waiting = !1, host_pid = 0, ended_prompt = "", accept_calls = [] } = raw;
-  return !STATES.some((name) => name === state) || typeof task_id != "string" || !isTextList(read_roots) || !isTextList(accept_calls) || typeof permission_mode != "string" || typeof updated_at != "string" || typeof waiting != "boolean" || typeof host_pid != "number" || typeof ended_prompt != "string" ? { status: "unreadable", reason: "corrupt" } : {
+  let { state, task_id, read_roots, permission_mode, updated_at, waiting = !1, host_pid = 0, ended_prompt = "", accept_calls = [], answer_calls = [] } = raw;
+  return !STATES.some((name) => name === state) || typeof task_id != "string" || !isTextList(read_roots) || !isTextList(accept_calls) || !isTextList(answer_calls) || typeof permission_mode != "string" || typeof updated_at != "string" || typeof waiting != "boolean" || typeof host_pid != "number" || typeof ended_prompt != "string" ? { status: "unreadable", reason: "corrupt" } : {
     status: "ok",
     state: {
       v: GUARD_VERSION,
@@ -24120,7 +24120,8 @@ function readGuardState(dataDir, sessionId) {
       waiting,
       host_pid,
       ended_prompt,
-      accept_calls
+      accept_calls,
+      answer_calls
     }
   };
 }
@@ -24144,10 +24145,13 @@ function readHistory(dataDir, sessionId) {
     return {
       tasks: isTextList(raw?.tasks) ? raw.tasks : [],
       start: typeof raw?.start == "string" ? raw.start : "",
-      checked: raw?.checked === !0
+      checked: raw?.checked === !0,
+      risky: raw?.risky === !0,
+      waited: typeof raw?.waited == "string" ? raw.waited : "",
+      ended: raw?.ended === !0
     };
   } catch {
-    return { tasks: [], start: "", checked: !1 };
+    return { tasks: [], start: "", checked: !1, risky: !1, waited: "", ended: !1 };
   }
 }
 function historyFile(dataDir, sessionId) {
@@ -24201,12 +24205,18 @@ function cleanupGuardStates(dataDir, now = Date.now()) {
   }
   return removed;
 }
-var ACCEPT_MAX_AGE_MS = 600 * 1e3;
+var CALL_MAX_AGE_MS = 600 * 1e3;
 function findAcceptCall(dataDir, options) {
+  return findCall(dataDir, "accept_calls", options);
+}
+function findAnswersCall(dataDir, options) {
+  return findCall(dataDir, "answer_calls", options);
+}
+function findCall(dataDir, list, options) {
   let { toolUseId, now = Date.now() } = options, calls = listGuardStates(dataDir).filter(
-    ({ state }) => state.task_id === options.taskId && state.state !== "closing" && state.accept_calls.length > 0
+    ({ state }) => state.task_id === options.taskId && state.state !== "closing" && state[list].length > 0
   );
-  return toolUseId !== void 0 ? calls.find(({ state }) => toolUseId !== "" && state.accept_calls.includes(toolUseId)) ?? null : ofThisProcess(calls.filter(({ state }) => now - Date.parse(state.updated_at) <= ACCEPT_MAX_AGE_MS), options);
+  return toolUseId !== void 0 ? calls.find(({ state }) => toolUseId !== "" && state[list].includes(toolUseId)) ?? null : ofThisProcess(calls.filter(({ state }) => now - Date.parse(state.updated_at) <= CALL_MAX_AGE_MS), options);
 }
 function findGuardSession(dataDir, options) {
   return ofThisProcess(listGuardStates(dataDir).filter(({ state }) => state.task_id === options.taskId), options);
@@ -24597,9 +24607,9 @@ function createTools(options) {
     if (active?.id === id) return active.kind;
     let state = guardNote(id)?.state.state;
     return state === void 0 ? null : state === "task" ? "task" : "question";
-  }, limits = (note) => note?.state === "accepting" || note?.state === "question", hearsAnswers = (id) => active?.id === id && (active.kind === "task" || limits(guardNote(id)?.state)), checkAnswers = (id) => {
+  }, limits = (note) => note?.state === "accepting" || note?.state === "question", hearsAnswers = (id) => active?.id === id && (active.kind === "task" || limits(guardNote(id)?.state)), checkAnswers = (id, toolUseId) => {
     if (active?.id !== id) throw new ToolError("invalid", "This window does not work on this task.");
-    if (!hearsAnswers(id))
+    if (active.kind === "question" && !limits(findAnswersCall(dataDir, { taskId: id, env, toolUseId })?.state))
       throw new ToolError(
         "guard_unavailable",
         "The limits of this question are not on in this window any more, for example after /clear, so the answers are not shown. Give the question back with task_release."
@@ -24728,10 +24738,10 @@ ${task.text}`,
       "Returns the answers received so far to the questions asked with task_ask.",
       { task_id },
       { readOnly: !0 },
-      async (input2, { signal }) => {
-        checkAnswers(input2.task_id);
+      async (input2, { signal, toolUseId }) => {
+        checkAnswers(input2.task_id, toolUseId);
         let answers = await readAnswers(input2.task_id, signal);
-        checkAnswers(input2.task_id);
+        checkAnswers(input2.task_id, toolUseId);
         for (let answer of answers) active?.id === input2.task_id && active.open.delete(answer.question_id);
         return {
           answers: answers.map((answer) => ({
@@ -24908,7 +24918,7 @@ ${task.text}`,
         permission_mode: toPermissionMode(latestPermissionMode(dataDir))
       };
     },
-    /** Whether an answer about this task may reach the conversation of this window. */
+    /** Whether to say that an answer about this task has arrived. */
     hearsAnswers,
     /** Questions sent with task_ask that have no answer yet. */
     openQuestions: () => active ? [...active.open] : [],

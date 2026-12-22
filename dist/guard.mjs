@@ -7,7 +7,7 @@ import { basename } from "node:path";
 
 // src/guard-state.ts
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 var GUARD_VERSION = 1, STATES = ["accepting", "question", "task", "closing"], SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, DAY_MS = 1440 * 60 * 1e3, MAX_AGE_MS = 7 * DAY_MS, SETTLED_MAX_AGE_MS = 90 * DAY_MS, LOCK_ABANDONED_MS = 1e4, LOCK_WAIT_MS = 3e3;
 function isSessionId(value) {
@@ -37,8 +37,8 @@ function readGuardState(dataDir, sessionId) {
   if (typeof value != "object" || value === null || Array.isArray(value)) return { status: "unreadable", reason: "corrupt" };
   let raw = value;
   if (raw.v !== GUARD_VERSION) return { status: "unreadable", reason: "version" };
-  let { state, task_id, read_roots, permission_mode, updated_at, waiting = !1, host_pid = 0, ended_prompt = "", accept_calls = [] } = raw;
-  return !STATES.some((name) => name === state) || typeof task_id != "string" || !isTextList(read_roots) || !isTextList(accept_calls) || typeof permission_mode != "string" || typeof updated_at != "string" || typeof waiting != "boolean" || typeof host_pid != "number" || typeof ended_prompt != "string" ? { status: "unreadable", reason: "corrupt" } : {
+  let { state, task_id, read_roots, permission_mode, updated_at, waiting = !1, host_pid = 0, ended_prompt = "", accept_calls = [], answer_calls = [] } = raw;
+  return !STATES.some((name) => name === state) || typeof task_id != "string" || !isTextList(read_roots) || !isTextList(accept_calls) || !isTextList(answer_calls) || typeof permission_mode != "string" || typeof updated_at != "string" || typeof waiting != "boolean" || typeof host_pid != "number" || typeof ended_prompt != "string" ? { status: "unreadable", reason: "corrupt" } : {
     status: "ok",
     state: {
       v: GUARD_VERSION,
@@ -50,7 +50,8 @@ function readGuardState(dataDir, sessionId) {
       waiting,
       host_pid,
       ended_prompt,
-      accept_calls
+      accept_calls,
+      answer_calls
     }
   };
 }
@@ -100,10 +101,13 @@ function readHistory(dataDir, sessionId) {
     return {
       tasks: isTextList(raw?.tasks) ? raw.tasks : [],
       start: typeof raw?.start == "string" ? raw.start : "",
-      checked: raw?.checked === !0
+      checked: raw?.checked === !0,
+      risky: raw?.risky === !0,
+      waited: typeof raw?.waited == "string" ? raw.waited : "",
+      ended: raw?.ended === !0
     };
   } catch {
-    return { tasks: [], start: "", checked: !1 };
+    return { tasks: [], start: "", checked: !1, risky: !1, waited: "", ended: !1 };
   }
 }
 function updateHistory(dataDir, sessionId, change) {
@@ -123,14 +127,20 @@ function readModeNote(path) {
 }
 function writePermissionMode(dataDir, sessionId, now2) {
   let path = modeFile(dataDir, sessionId), before = now2.begins ? null : readModeNote(path);
-  if (before?.permission_mode === now2.permissionMode && before.host_pid === now2.hostPid) return;
+  if (before?.permission_mode === now2.permissionMode && before.host_pid === now2.hostPid || readHistory(dataDir, sessionId).ended) return;
   let note = { permission_mode: now2.permissionMode, host_pid: now2.hostPid, updated_at: (/* @__PURE__ */ new Date()).toISOString() };
-  writeWhole(dataDir, path, note);
+  writeWhole(dataDir, path, note), readHistory(dataDir, sessionId).ended && rmSync(path, { force: !0 });
 }
-function deletePermissionMode(dataDir, sessionId) {
-  rmSync(modeFile(dataDir, sessionId), { force: !0 });
+function endPermissionMode(dataDir, sessionId) {
+  let path = modeFile(dataDir, sessionId);
+  if (existsSync(path))
+    try {
+      updateHistory(dataDir, sessionId, { ended: !0 });
+    } finally {
+      rmSync(path, { force: !0 });
+    }
 }
-var ACCEPT_MAX_AGE_MS = 600 * 1e3;
+var CALL_MAX_AGE_MS = 600 * 1e3;
 function dropOtherSessions(dataDir, options) {
   let { taskId, keepSession, hostPid } = options;
   if (hostPid <= 0) return;
@@ -375,11 +385,11 @@ function isRecord(value) {
 import { readFileSync as readFileSync2 } from "node:fs";
 var compactNote = (taskId) => `ReachPath question ${taskId} is still open in this conversation. Its limits still apply. Answer with task_finish.`, COMPACT_NOTE = /^ReachPath question ([A-Za-z0-9_-]{1,64}) is still open in this conversation\./;
 function readTranscript(path) {
-  if (typeof path != "string" || path === "") return null;
+  if (typeof path != "string" || path === "") return "unreadable";
   try {
     return readFileSync2(path);
-  } catch {
-    return null;
+  } catch (error) {
+    return error.code === "ENOENT" ? "missing" : "unreadable";
   }
 }
 function callResult(transcript, toolUseId, from = 0) {
@@ -389,13 +399,13 @@ function callResult(transcript, toolUseId, from = 0) {
         return { status: block.is_error === !0 ? "error" : "ok", answer: parseToolResult(block.content) };
   return { status: "pending" };
 }
-function findOpenQuestion(transcript, elsewhere) {
+function findOpenQuestion(transcript, elsewhere, copy) {
   let open = /* @__PURE__ */ new Map(), known = /* @__PURE__ */ new Set(), accepted2 = !1, add = (taskId, answer) => {
     open.delete(taskId), open.set(taskId, { taskId, answer }), known.add(taskId);
   };
   for (let { entry, end: end2 } of linesWith(transcript, [OWN_PREFIX, "ReachPath question", '"isCompactSummary":true'])) {
     if (entry.isCompactSummary === !0) {
-      let text = JSON.stringify(entry.message ?? ""), named = elsewhere.find((id) => text.includes(id) && !known.has(id)), unnamed = accepted2 || !/reachpath/i.test(text) ? void 0 : elsewhere.find((id) => !known.has(id)), carried = named ?? unnamed;
+      let text = JSON.stringify(entry.message ?? ""), named = elsewhere.find((id) => text.includes(id) && !known.has(id)), unnamed = !copy || accepted2 || !/reachpath/i.test(text) ? void 0 : elsewhere.find((id) => !known.has(id)), carried = named ?? unnamed;
       carried !== void 0 && add(carried, null);
       continue;
     }
@@ -496,10 +506,10 @@ function mayHoldSecrets(directory, maxEntries = MAX_ENTRIES) {
 }
 
 // src/guard/run.ts
-var FAILED = "ReachPath's safety check failed. Run /plugin and disable ReachPath to continue without it.", QUESTION = "ReachPath question in progress: only reading in the shared folders is allowed. Answer with task_finish, or use /reachpath:stop.", SEARCH = "ReachPath question in progress: this folder is too large to check or holds files that may not be searched. Search a subfolder, or use Glob and Read.", CLOSING = "This ReachPath question was handed over. Its limits end with this turn: stop here.", UNREADABLE = "ReachPath's guard state cannot be read, so only task_release is allowed. Use /reachpath:stop, or start a new session.", UNCHECKED = "ReachPath cannot read this conversation yet, so it cannot tell whether a question is open in it. Try again in a moment. If this stays, use /reachpath:stop, or start a new session.", accepting = (id) => `ReachPath task ${id} is being accepted: only ReachPath tools are allowed. Accept it again, or use /reachpath:stop to leave.`, busy = (id) => `This window already has ReachPath task ${id}. Finish or release it first.`, TASK_ID = /^[A-Za-z0-9_-]{1,64}$/, NO_ID = "?";
-function runGuard(command, input2, env, hostPid) {
+var HISTORY_WAIT_MS = 1500, FAILED = "ReachPath's safety check failed. Run /plugin and disable ReachPath to continue without it.", QUESTION = "ReachPath question in progress: only reading in the shared folders is allowed. Answer with task_finish, or use /reachpath:stop.", SEARCH = "ReachPath question in progress: this folder is too large to check or holds files that may not be searched. Search a subfolder, or use Glob and Read.", CLOSING = "This ReachPath question was handed over. Its limits end with this turn: stop here.", UNREADABLE = "ReachPath's guard state cannot be read, so it cannot tell what is allowed. Use /reachpath:stop, or start a new session.", UNCHECKED = "ReachPath cannot read this conversation, so it cannot tell whether a question is open in it. Use /reachpath:stop, or start a new session.", accepting = (id) => `ReachPath task ${id} is being accepted: only ReachPath tools are allowed. Accept it again, or use /reachpath:stop to leave.`, busy = (id) => `This window already has ReachPath task ${id}. Finish or release it first.`, TASK_ID = /^[A-Za-z0-9_-]{1,64}$/, NO_ID = "?";
+function runGuard(command, input2, env, hostPid, historyWaitMs = HISTORY_WAIT_MS) {
   try {
-    let context = { data: env.CLAUDE_PLUGIN_DATA ?? "", project: env.CLAUDE_PROJECT_DIR || void 0, hostPid };
+    let context = { data: env.CLAUDE_PLUGIN_DATA ?? "", project: env.CLAUDE_PROJECT_DIR || void 0, hostPid, historyWaitMs };
     switch (command) {
       case "start":
         return { code: 0, stdout: start(parseHook(input2, "SessionStart"), context), stderr: "" };
@@ -555,7 +565,7 @@ function pre(call, context) {
   if (goOn(call, context), settleAccept(call, context), call.own === "task_accept") return preAccept(call, context);
   let read = readGuardState(context.data, call.session_id);
   if (read.status === "none") return null;
-  if (read.status === "unreadable") return call.own === "task_release" ? null : UNREADABLE;
+  if (read.status === "unreadable") return leadsOut(call) ? null : UNREADABLE;
   if (turnIsOver(call, read.state))
     return isSubagent(call.raw) || updateGuardState(context.data, call.session_id, (again) => {
       if (!(again.status !== "ok" || !turnIsOver(call, again.state)))
@@ -576,7 +586,17 @@ function pre(call, context) {
       );
     } catch {
     }
-  return decide(call, read.state, context.project ?? call.cwd);
+  return call.own === "task_answers" && noteAnswersCall(call, context, "starts"), decide(call, read.state, context.project ?? call.cwd);
+}
+function noteAnswersCall(call, context, event) {
+  try {
+    updateGuardState(context.data, call.session_id, (read) => {
+      if (read.status !== "ok" || read.state.task_id !== call.tool_input.task_id) return;
+      let answer_calls = read.state.answer_calls.filter((id) => id !== callId(call));
+      return { ...read.state, answer_calls: event === "starts" ? [...answer_calls, callId(call)] : answer_calls, updated_at: now() };
+    });
+  } catch {
+  }
 }
 function start(hook, context) {
   let { session_id, raw } = hook, source = raw.source;
@@ -586,50 +606,72 @@ function start(hook, context) {
       hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: compactNote(read.state.task_id) }
     });
   }
-  return rememberMode(hook, context, !0), updateGuardState(context.data, session_id, () => {
-    let isNew = source === "startup" || source === "clear";
-    updateHistory(context.data, session_id, { start: typeof source == "string" ? source : "", checked: isNew });
-  }), "";
+  return updateGuardState(context.data, session_id, () => {
+    let isNew = source === "startup" || source === "clear", before = readHistory(context.data, session_id), isStillFork = source === "resume" && before.start === "fork" && !before.checked;
+    updateHistory(context.data, session_id, {
+      start: isStillFork ? "fork" : typeof source == "string" ? source : "",
+      checked: isNew,
+      risky: !isNew && (isStillFork && before.risky || openElsewhere(session_id, context).length > 0),
+      waited: "",
+      ended: !1
+    });
+  }), rememberMode(hook, context, !0), "";
+}
+function leadsOut(call) {
+  return call.own === "tasks_list" || call.own === "task_release";
 }
 function checkHistory(call, context) {
   if (readGuardState(context.data, call.session_id).status !== "none") return null;
   let history = readHistory(context.data, call.session_id);
   if (history.checked) return null;
-  let elsewhere = openElsewhere(call, context), path = call.raw.transcript_path, transcript = readTranscript(path), found = transcript && findOpenQuestion(transcript, elsewhere.map(({ state }) => state.task_id));
-  if (found && !history.tasks.includes(found.taskId)) {
-    let roots = elsewhere.find(({ state }) => state.task_id === found.taskId)?.state.read_roots ?? readRoots(found.answer?.read_roots, context.project ?? call.cwd);
-    return updateGuardState(
-      context.data,
-      call.session_id,
-      (read) => read.status === "none" ? newState("question", found.taskId, roots, call, context) : void 0
-    ), null;
-  }
-  let isOwnFile = !isSubagent(call.raw) || basename(String(path)) === `${call.session_id}.jsonl`;
-  if (transcript && transcript.length > 0 && isOwnFile && (call.prompt_id === "" || holdsPrompt(transcript, call.prompt_id))) {
-    try {
-      updateGuardState(context.data, call.session_id, () => {
-        updateHistory(context.data, call.session_id, { checked: !0 });
-      });
-    } catch {
+  let elsewhere = openElsewhere(call.session_id, context), isRisky = history.risky || elsewhere.length > 0, path = call.raw.transcript_path, isOwnFile = !isSubagent(call.raw) || basename(String(path)) === `${call.session_id}.jsonl`, deadline = Date.now() + (history.waited === call.prompt_id && call.prompt_id !== "" ? 0 : context.historyWaitMs), transcript = readTranscript(path);
+  for (; ; ) {
+    let found = typeof transcript == "string" ? null : findOpenQuestion(transcript, elsewhere.map(({ state }) => state.task_id), history.start !== "resume");
+    if (found && !history.tasks.includes(found.taskId)) {
+      let roots = elsewhere.find(({ state }) => state.task_id === found.taskId)?.state.read_roots ?? readRoots(found.answer?.read_roots, context.project ?? call.cwd);
+      return updateGuardState(
+        context.data,
+        call.session_id,
+        (read) => read.status === "none" ? newState("question", found.taskId, roots, call, context) : void 0
+      ), null;
     }
-    return null;
+    if (typeof transcript != "string" && transcript.length > 0 && (call.prompt_id === "" || holdsPrompt(transcript, call.prompt_id)) && isOwnFile)
+      return noteHistory(call, context, { checked: !0 }), null;
+    if (history.start === "" && !isRisky || leadsOut(call)) return null;
+    let before = size(transcript);
+    do {
+      if (Date.now() >= deadline) return notWhole(call, context, transcript, isRisky, isOwnFile);
+      sleep(20), transcript = readTranscript(path);
+    } while (size(transcript) === before);
   }
-  return mayCarryQuestion(call, context) && call.own !== "task_release" ? UNCHECKED : null;
 }
+function notWhole(call, context, transcript, isRisky, isOwnFile) {
+  let { start: start2 } = readHistory(context.data, call.session_id);
+  return isRisky || !(typeof transcript != "string" || transcript === "missing" && start2 === "fork") ? (noteHistory(call, context, { waited: call.prompt_id }), UNCHECKED) : (noteHistory(call, context, isOwnFile ? { checked: !0 } : { waited: call.prompt_id }), null);
+}
+function noteHistory(call, context, change) {
+  try {
+    updateGuardState(context.data, call.session_id, () => {
+      updateHistory(context.data, call.session_id, change);
+    });
+  } catch {
+  }
+}
+var size = (transcript) => typeof transcript == "string" ? -1 : transcript.length;
 function mayCarryQuestion(call, context) {
   let { checked, start: start2 } = readHistory(context.data, call.session_id);
-  return !checked && (start2 !== "" || openElsewhere(call, context).length > 0);
+  return !checked && (start2 !== "" || openElsewhere(call.session_id, context).length > 0);
 }
-function openElsewhere(call, context) {
+function openElsewhere(ownSession, context) {
   return listGuardStates(context.data).filter(
-    ({ sessionId, state }) => sessionId !== call.session_id && state.state !== "task" && state.ended_prompt === ""
+    ({ sessionId, state }) => sessionId !== ownSession && state.state !== "task" && state.ended_prompt === ""
   );
 }
 function goOn(call, context) {
   if (call.own === null || call.own === "task_accept" || call.own === "task_release") return;
   let id = call.tool_input.task_id;
   if (typeof id != "string" || readGuardState(context.data, call.session_id).status !== "none") return;
-  let before = openElsewhere(call, context).find(({ state }) => state.task_id === id && state.host_pid === context.hostPid);
+  let before = openElsewhere(call.session_id, context).find(({ state }) => state.task_id === id && state.host_pid === context.hostPid);
   before && updateGuardState(
     context.data,
     call.session_id,
@@ -640,7 +682,7 @@ function settleAccept(call, context) {
   let before = readGuardState(context.data, call.session_id);
   if (before.status !== "ok" || before.state.state !== "accepting" || before.state.accept_calls.length === 0) return;
   let transcript = readTranscript(call.raw.transcript_path);
-  transcript !== null && updateGuardState(context.data, call.session_id, (read) => {
+  typeof transcript != "string" && updateGuardState(context.data, call.session_id, (read) => {
     if (read.status !== "ok" || read.state.state !== "accepting") return;
     let results = read.state.accept_calls.map((id) => ({ id, result: callResult(transcript, id) })), waiting = results.filter(({ result }) => result.status === "pending").map(({ id }) => id);
     for (let { result } of results)
@@ -715,11 +757,13 @@ function filesAllowed(call, roots, project) {
   return call.own !== "task_finish" || files === void 0 ? !0 : Array.isArray(files) && files.every((file) => checkPath(file, { cwd: project, roots }).ok);
 }
 function post(call, context) {
+  if (call.own === "task_answers") return noteAnswersCall(call, context, "ends");
   let result = parseToolResult(call.raw.tool_response);
   if (result?.ok === !1) return failed(call, context, result.code);
   call.own === "task_accept" ? accepted(call, context, result) : (call.own === "task_finish" || call.own === "task_release") && handedOver(call, context);
 }
 function postFailure(call, context) {
+  if (call.own === "task_answers") return noteAnswersCall(call, context, "ends");
   failed(call, context, parseToolResult(call.raw.error)?.code);
 }
 function accepted(call, context, result) {
@@ -753,7 +797,7 @@ function handedOver(call, context) {
   }), dropOtherSessions(context.data, { taskId: id, keepSession: call.session_id, hostPid: context.hostPid });
 }
 function end(sessionId, context) {
-  deletePermissionMode(context.data, sessionId);
+  endPermissionMode(context.data, sessionId);
   let read = readGuardState(context.data, sessionId);
   read.status === "ok" && (read.state.state === "task" || read.state.ended_prompt !== "") && deleteGuardState(context.data, sessionId);
 }
@@ -792,7 +836,8 @@ function newState(state, id, roots, call, context) {
     waiting: !1,
     host_pid: context.hostPid,
     ended_prompt: "",
-    accept_calls: []
+    accept_calls: [],
+    answer_calls: []
   };
 }
 function now() {
