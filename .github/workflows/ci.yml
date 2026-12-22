@@ -21,7 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Two kinds of Mac: Apple silicon is often busy at GitHub, and the older one still says whether macOS works.
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
         # Vitest needs 22.12 or later. People run the built files on Node 20 too, so a step below starts them on it.
         node: [22, 24]
     steps:
