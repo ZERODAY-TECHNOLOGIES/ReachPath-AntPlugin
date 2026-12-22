@@ -1,0 +1,29 @@
+{
+  "name": "reachpath",
+  "displayName": "ReachPath",
+  "version": "0.1.0",
+  "description": "Connects this Claude Code window to your organization's ReachPath assistant.",
+  "author": { "name": "ZeroDay Technologies" },
+  "repository": "https://github.com/ZERODAY-TECHNOLOGIES/ReachPath-AntPlugin",
+  "license": "Apache-2.0",
+  "userConfig": {
+    "computer_key": {
+      "type": "string",
+      "title": "Computer key",
+      "description": "In ReachPath, open Claude sessions and choose Add this computer.",
+      "sensitive": true,
+      "required": true
+    }
+  },
+  "mcpServers": {
+    "reachpath": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/server.mjs"],
+      "env": {
+        "REACHPATH_KEY": "${user_config.computer_key}",
+        "REACHPATH_DATA": "${CLAUDE_PLUGIN_DATA}"
+      }
+    }
+  },
+  "channels": [{ "server": "reachpath", "displayName": "ReachPath" }]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "zeroday-reachpath",
+  "description": "ReachPath for Claude Code, from ZeroDay Technologies.",
+  "owner": { "name": "ZeroDay Technologies" },
+  "plugins": [
+    {
+      "name": "reachpath",
+      "source": "./",
+      "description": "Connects this Claude Code window to your organization's ReachPath assistant."
+    }
+  ]
+}

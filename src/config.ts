@@ -4,6 +4,10 @@
 export const PLUGIN_VERSION = '0.1.0'
 export const MIN_CLAUDE_CODE = '2.1.295'
 
+// A release build drops the development code below. In tests there is no build, and the code stays.
+declare const __REACHPATH_DEV__: boolean | undefined
+const DEV_CODE = typeof __REACHPATH_DEV__ === 'undefined' ? true : __REACHPATH_DEV__
+
 export type Build = { baseUrl: string; dev: boolean }
 
 export type Config = {
@@ -28,7 +32,7 @@ export function loadConfig(env: Env, build: Build, cwd: string): Config {
   const dataDir = env.REACHPATH_DATA ?? ''
   let baseUrl = releaseUrl(build.baseUrl)
   let timeScale = 1
-  if (build.dev) {
+  if (DEV_CODE && build.dev) {
     baseUrl = devUrl(env.REACHPATH_DEV_URL)
     const scale = Number(env.REACHPATH_DEV_TIME_SCALE)
     if (scale > 0 && scale <= 1) timeScale = scale
