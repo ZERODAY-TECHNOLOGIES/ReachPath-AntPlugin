@@ -233,8 +233,11 @@ describe("the whole path", () => {
     const now = { session_id: "after-clear" };
     window.guard("start", "x", {}, { ...now, source: "clear" });
     expect(window.guard("pre", "Bash", { command: "ls" }, now).stdout).toBe("");
-    expect(window.guard("pre", "task_answers", { task_id: id }, now).stdout).toBe("");
-    expect(await window.call("task_answers", { task_id: id })).toMatchObject({ ok: true, answers: [{ text: "HIDDEN" }] });
+    // The first session's note is still there, but it did not see this call.
+    expect(await window.call("task_answers", { task_id: id }, "toolu_unseen")).toMatchObject({ code: "guard_unavailable" });
+    expect(window.visible()).not.toContain("HIDDEN");
+    expect(window.guard("pre", "task_answers", { task_id: id }, { ...now, tool_use_id: "toolu_seen" }).stdout).toBe("");
+    expect(await window.call("task_answers", { task_id: id }, "toolu_seen")).toMatchObject({ ok: true, answers: [{ text: "HIDDEN" }] });
     expect(window.guard("pre", "Bash", { command: "ls" }, now).stdout).toContain("deny");
     // Giving it back also removes what the first session left behind.
     window.guard("pre", "task_release", { task_id: id }, now);

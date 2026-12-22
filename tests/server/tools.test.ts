@@ -376,8 +376,21 @@ describe("a question whose limits are not on in this window, as after /clear", (
       expect(await tools.newAnswers(AbortSignal.timeout(1000))).toEqual([]);
     }
     expect(calls).toHaveLength(before);
-    guard("question");
-    expect(await call("task_answers", { task_id: task })).toMatchObject({ ok: true });
+    guard("question", { answer_calls: ["toolu_7"] });
+    expect(await call("task_answers", { task_id: task }, "toolu_7")).toMatchObject({ ok: true });
+  });
+
+  it("shows answers only for the very call that the guard let through, whatever an older note says", async () => {
+    guard("accepting");
+    const { call, calls } = setup(replies());
+    await call("task_accept", { task_id: task });
+    for (const [note, toolUseId] of [[{}, "toolu_7"], [{}, undefined], [{ answer_calls: ["toolu_6"] }, "toolu_7"]] as const) {
+      guard("question", note);
+      const body = await call("task_answers", { task_id: task }, toolUseId);
+      expect(body).toMatchObject({ code: "guard_unavailable" });
+      expect(JSON.stringify(body)).not.toContain("HIDDEN");
+    }
+    expect(calls).toHaveLength(1);
   });
 
   it("does not show an answer when the limits ended while it was on its way", async () => {
@@ -390,7 +403,8 @@ describe("a question whose limits are not on in this window, as after /clear", (
       },
     });
     await call("task_accept", { task_id: task });
-    const body = await call("task_answers", { task_id: task });
+    guard("question", { answer_calls: ["toolu_7"] });
+    const body = await call("task_answers", { task_id: task }, "toolu_7");
     expect(body).toMatchObject({ code: "guard_unavailable" });
     expect(JSON.stringify(body)).not.toContain("HIDDEN");
   });

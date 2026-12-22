@@ -21,7 +21,7 @@ import {
 } from "./contract.ts";
 import { closeFiles, FileRefused, isSafePattern, openFiles, resolveRoots, searchFiles, uploadFile } from "./files.ts";
 import { compileGlob } from "./glob.ts";
-import { findAcceptCall, findGuardSession, latestPermissionMode } from "./guard-state.ts";
+import { findAcceptCall, findAnswersCall, findGuardSession, latestPermissionMode } from "./guard-state.ts";
 import type { HandedOver } from "./again.ts";
 import type { Log } from "./log.ts";
 import { cleanName } from "./notices.ts";
@@ -108,10 +108,12 @@ export function createTools(options: ToolsOptions) {
 
   /** Whether the guard limits this window to a question. A text from the person who asked may be shown only then. */
   const limits = (note: { state: string } | undefined) => note?.state === "accepting" || note?.state === "question";
+  /** For the notice, which has no content. Showing an answer takes more: see checkAnswers. */
   const hearsAnswers = (id: string) => active?.id === id && (active.kind === "task" || limits(guardNote(id)?.state));
-  const checkAnswers = (id: string) => {
+  /** A note left from before /clear proves nothing, so the guard must have let this very call through. */
+  const checkAnswers = (id: string, toolUseId: string | undefined) => {
     if (active?.id !== id) throw new ToolError("invalid", "This window does not work on this task.");
-    if (!hearsAnswers(id)) {
+    if (active.kind === "question" && !limits(findAnswersCall(dataDir, { taskId: id, env, toolUseId })?.state)) {
       throw new ToolError(
         "guard_unavailable",
         "The limits of this question are not on in this window any more, for example after /clear, so the answers are not shown. Give the question back with task_release.",
@@ -281,11 +283,11 @@ export function createTools(options: ToolsOptions) {
       "Returns the answers received so far to the questions asked with task_ask.",
       { task_id },
       { readOnly: true },
-      async (input, { signal }) => {
-        checkAnswers(input.task_id);
+      async (input, { signal, toolUseId }) => {
+        checkAnswers(input.task_id, toolUseId);
         const answers = await readAnswers(input.task_id, signal);
         // The limits may have ended meanwhile.
-        checkAnswers(input.task_id);
+        checkAnswers(input.task_id, toolUseId);
         for (const answer of answers) if (active?.id === input.task_id) active.open.delete(answer.question_id);
         return {
           answers: answers.map((answer) => ({
@@ -518,7 +520,7 @@ export function createTools(options: ToolsOptions) {
         permission_mode: toPermissionMode(latestPermissionMode(dataDir)),
       };
     },
-    /** Whether an answer about this task may reach the conversation of this window. */
+    /** Whether to say that an answer about this task has arrived. */
     hearsAnswers,
     /** Questions sent with task_ask that have no answer yet. */
     openQuestions: () => (active ? [...active.open] : []),
