@@ -105,18 +105,37 @@ describe("announcing again after a task", () => {
     expect(second.seen).toMatchObject({ notices: [], lists: 1 });
   });
 
-  it("does it once for each way a question ends, and never for a question this window gave back", async () => {
+  it("announces nothing after a task was given back, and never announces that one again", async () => {
     const { again, seen, notes, wait } = setup();
     for (const id of [a, b, c]) notes.set(id, { ended_prompt: "p1" });
-    wait(a, b, d);
+    wait(a, d);
     await again.handedOver(a, "release", "question");
-    expect(seen.notices).toEqual([b, d]);
+    await again.handedOver(b, "release", "task");
+    expect(seen).toMatchObject({ notices: [], lists: 0 });
+    for (let i = 0; i < 3; i++) await again.handedOver(c, "finish", "question");
+    expect(seen).toMatchObject({ notices: [d], lists: 1 });
+  });
+
+  it("drops a round that is still waiting when a task is given back", async () => {
+    const { again, seen, notes, wait } = setup();
+    wait(c);
+    notes.set(a, { ended_prompt: "" });
+    const done = again.handedOver(a, "finish", "question");
     await again.handedOver(b, "release", "question");
-    expect(seen.notices).toEqual([b, d, d]);
-    for (let i = 0; i < 3; i++) for (const id of [a, b]) await again.handedOver(id, "release", "question");
-    expect(seen).toMatchObject({ notices: [b, d, d], lists: 2 });
-    await again.handedOver(c, "finish", "question");
-    expect(seen.notices).toEqual([b, d, d, d]);
+    notes.set(a, { ended_prompt: "p1" });
+    await done;
+    expect(seen).toMatchObject({ notices: [], lists: 0 });
+  });
+
+  it("goes on waiting when the same finish is repeated", async () => {
+    const { again, seen, notes, wait } = setup();
+    wait(c);
+    notes.set(a, { ended_prompt: "" });
+    const done = again.handedOver(a, "finish", "question");
+    await again.handedOver(a, "finish", "question");
+    notes.set(a, { ended_prompt: "p1" });
+    await done;
+    expect(seen).toMatchObject({ notices: [c], lists: 1 });
   });
 
   it("follows only the last question", async () => {

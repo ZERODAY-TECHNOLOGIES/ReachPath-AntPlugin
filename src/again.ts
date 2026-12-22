@@ -1,4 +1,5 @@
-// Announces waiting tasks again after a task has ended in this window.
+// Announces waiting tasks again after a task was finished in this window. Not after one was given back: that is how a
+// person takes the window, and the server cannot tell it from a decision of the model. They stay in tasks_list.
 //
 // A notice that arrives while the window is busy joins the running turn, where the next task cannot be accepted yet,
 // and nothing would wake the window afterwards. After a question its limits hold until the turn ends, so the second
@@ -41,11 +42,14 @@ export function createAgain<Task extends { id: string }>(options: {
 
   return {
     async handedOver(taskId, how, kind) {
-      if (how === "release") givenBack.add(taskId);
-      // Once for each, so that giving tasks back can never turn into a loop.
-      const key = `${how} ${taskId}`;
-      if (done.has(key)) return;
-      done.add(key);
+      if (how === "release") {
+        last++;
+        givenBack.add(taskId);
+        return;
+      }
+      // Once for each task, so that this can never turn into a loop.
+      if (done.has(taskId)) return;
+      done.add(taskId);
       if (!(await isFree(taskId, kind === "task", ++last))) return;
       try {
         for (const task of await waiting()) {

@@ -253,7 +253,7 @@ describe("the whole path", () => {
     });
   });
 
-  it.each(["task_finish", "task_release"])("announces a question again when it came during the turn that ended with %s", async (how) => {
+  it("announces a question again when it came during the turn that finished another", async () => {
     const window = await connected();
     const ask = () => mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "question" }).id;
     const about = (id: string) => window.notices.filter((n) => n.meta.task_id === id && n.meta.kind === "question").length;
@@ -262,7 +262,7 @@ describe("the whole path", () => {
     await window.use("task_accept", { task_id: first });
     const [second, third, cancelled] = [ask(), ask(), ask()] as [string, string, string];
     await until(() => [second, third, cancelled].every((id) => about(id) === 1), "the first notices");
-    await window.use(how, how === "task_finish" ? { task_id: first, outcome: "done", answer: "Yes." } : { task_id: first });
+    await window.use("task_finish", { task_id: first, outcome: "done", answer: "Yes." });
     // The guard's note still limits this turn.
     expect(window.guard("pre", "task_accept", { task_id: second }, turn).stdout).toContain("deny");
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -274,6 +274,22 @@ describe("the whole path", () => {
     expect([second, third, cancelled].map(about)).toEqual([2, 2, 1]);
     expect(about(first)).toBeLessThanOrEqual(1);
     expect(window.guard("pre", "task_accept", { task_id: second }, { prompt_id: "p2" }).stdout).toBe("");
+  });
+
+  it.each(["question", "task"] as const)("announces nothing after a %s was given back: the person took the window", async (kind) => {
+    const window = await connected();
+    const ask = () => mock.control.createTask({ sessionId: window.sessionId, requestedBy: owner.id, kind }).id;
+    const first = ask();
+    await window.use("task_accept", { task_id: first });
+    const second = ask();
+    const about = () => window.notices.filter((n) => n.meta.task_id === second).length;
+    await until(() => about() === 1, "the first notice");
+    await window.use("task_release", { task_id: first });
+    window.guard("stop", "x", {}, { prompt_id: "p1" });
+    // Five times as long as the server waits between two looks at the note.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(about()).toBe(1);
+    expect((await window.call("tasks_list")).tasks.map((task: { id: string }) => task.id)).toContain(second);
   });
 
   it("announces again after an action too, also what was refused because this project was busy", async () => {
