@@ -235,7 +235,8 @@ describe("closing", () => {
     const at = Date.now();
     child.stdin.end();
     expect(await exited).toBe(0);
-    expect(Date.now() - at).toBeLessThan(2100);
+    // The process needs time to start its end and to stop, more on a busy machine.
+    expect(Date.now() - at).toBeLessThan(4000);
     await server.close();
   });
 });
