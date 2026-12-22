@@ -11,9 +11,9 @@ The plugin talks only to ReachPath, over HTTPS, at an address fixed when the plu
 | When | What |
 |---|---|
 | The window starts | the computer's name, the name of the project folder, a code that identifies the project without showing its path, the versions of the plugin and of Claude Code, the operating system |
-| Every 30 seconds while the window is open | that it is open, the id of the task in progress, and whether Claude Code is waiting for a person to answer a permission prompt, without the command |
+| Every 30 seconds while the window is open | that it is open, the id of the task in progress, the permission mode of the window, such as "default" or "plan" ("unknown" while no task is in progress), and whether Claude Code is waiting for a person to answer a permission prompt, without the command |
 | The window asks what is waiting, or closes | only that it does |
-| A task is accepted | the id of the task and the permission mode of the window, such as "default" or "plan" |
+| A task is accepted | the id of the task and the permission mode of the window |
 | During a task | the progress notes and the questions Claude writes for the person who asked |
 | A task ends | the outcome and the answer, or the reason it was given back |
 | Files are handed over | their contents, their names without folders, and a checksum |
@@ -33,7 +33,9 @@ Before a note, a question, an answer, a reason or a search text is sent, the plu
 ## What stays on your computer
 
 - **The computer key** is kept by Claude Code in its credential store, not in `settings.json`.
-- **The plugin's data folder** holds a random secret used to make the project code, and small files for the windows that worked on a task: the ids of tasks, the folders a question may read, the permission mode. The file about a task is deleted after its work ends. If a conversation closes during a question, its file stays, because the limits of the question must still hold when the conversation is resumed.
+- **The plugin's data folder** holds a random secret used to make the project code, and small files named after Claude Code sessions. They hold no text of tasks, answers or conversations:
+  - *About the task in progress:* its id and stage, the folders a question may read, the permission mode, whether Claude Code is waiting at a permission prompt, the number of the Claude Code process, the ids Claude Code gave to the prompt and to the tool calls that accepted the task, and the time of the last change. This file is usually deleted when the work ends, for a question with the next prompt or when the conversation closes. If a conversation closes during a question, or a turn is interrupted while it ends, the file stays, because the limits must still hold when the conversation is resumed.
+  - *About each session:* how it began, such as "startup" or "resume", whether its conversation was checked for an open question, and the ids of the questions it answered or gave back. This file is kept for at least 7 days, or 90 days when it names a question, and removed when a window starts after that.
 - **The conversation file** that Claude Code keeps on your computer is read by the plugin in a few cases, for example to see whether a resumed conversation still holds a question. This happens only on your computer. Nothing from it is sent.
 - **The log** has ids, states, codes and durations. It never has the key, the text of tasks, answers or full paths.
 

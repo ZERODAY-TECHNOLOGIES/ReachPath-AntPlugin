@@ -7,7 +7,7 @@ Connects a Claude Code window to your organization's ReachPath assistant. People
 ## What it does
 
 - The owner of the window decides who can use it: ask only, tasks with the owner's approval, or direct tasks.
-- While a question is being answered, the plugin blocks file changes and commands. Only reading in the folders you share is possible.
+- While a question is being answered, the plugin blocks file changes and commands. Only reading in the folders you share and looking up companies in the CRM are possible.
 - Claude Code permission prompts stay with the owner, at the computer.
 
 | You type | What happens |
@@ -32,6 +32,8 @@ Connects a Claude Code window to your organization's ReachPath assistant. People
 ## Requirements
 
 A ReachPath account, Claude Code 2.1.295 or later, and Node.js 20 or later, installed as a real program that `node` starts.
+
+The protection for questions runs on Node.js before every tool. If Claude Code cannot start `node`, it blocks every tool in every window while the plugin is enabled, also when no task is open. To undo that, type `/plugin`, turn ReachPath off and close the menu. Turn it on again after `node` works.
 
 ## Tools Claude gets
 
