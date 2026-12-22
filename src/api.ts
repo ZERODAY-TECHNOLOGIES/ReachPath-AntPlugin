@@ -43,7 +43,11 @@ export type ApiOptions = {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
 
-export type CallOptions = { signal?: AbortSignal | undefined }
+export type CallOptions = {
+  signal?: AbortSignal | undefined
+  /** How many times to try again. Background work that repeats anyway uses 0. */
+  retries?: number
+}
 export type Api = ReturnType<typeof createApi>
 
 export function createApi(options: ApiOptions) {
@@ -82,7 +86,7 @@ export function createApi(options: ApiOptions) {
   }
 
   async function request<T>(method: string, path: string, init: { body?: string | FormData; extra?: Record<string, string>; timeoutMs?: number }, schema: z.ZodType<T> | null, call: CallOptions): Promise<T> {
-    const { signal } = call
+    const { signal, retries = RETRY_DELAYS_SECONDS.length } = call
     const requestHeaders: Record<string, string> = { ...headers, Accept: 'application/json', ...init.extra }
     if (typeof init.body === 'string') requestHeaders['Content-Type'] = 'application/json'
 
@@ -127,7 +131,7 @@ export function createApi(options: ApiOptions) {
         error = unavailable()
         waitMs = retryDelayMs(attempt, random)
       }
-      if (attempt >= RETRY_DELAYS_SECONDS.length) return fail(error)
+      if (attempt >= retries) return fail(error)
       await sleep(waitMs, signal).catch(() => { throw cancelled() })
     }
   }

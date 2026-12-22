@@ -1,0 +1,107 @@
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { ApiError } from '../../src/api.ts'
+import { Ulid } from '../../src/contract.ts'
+import { createInstance, identifyProject, ulid } from '../../src/instance.ts'
+
+let dir: string
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'rp instance ')) })
+afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+describe('ulid', () => {
+  it('is valid, new each time, and sorts by time', () => {
+    expect(Ulid.safeParse(ulid()).success).toBe(true)
+    expect(ulid()).not.toBe(ulid())
+    expect(ulid(1000) < ulid(2000)).toBe(true)
+  })
+})
+
+describe('identifyProject', () => {
+  it('sends the folder name and a code that hides the path', () => {
+    const project = join(dir, 'Demo Project')
+    mkdirSync(project)
+    const a = identifyProject(join(dir, 'data'), project)
+    expect(a.name).toBe('Demo Project')
+    expect(a.ref).toMatch(/^[0-9a-f]{64}$/)
+    expect(identifyProject(join(dir, 'data'), project)).toEqual(a)
+    expect(identifyProject(join(dir, 'other data'), project).ref).not.toBe(a.ref)
+  })
+  it.skipIf(process.platform === 'win32')('gives the same code through a link, and keeps the secret private', () => {
+    const project = join(dir, 'real')
+    mkdirSync(project)
+    symlinkSync(project, join(dir, 'link'))
+    const data = join(dir, 'data')
+    expect(identifyProject(data, join(dir, 'link')).ref).toBe(identifyProject(data, project).ref)
+    expect(statSync(join(data, 'project-secret')).mode & 0o077).toBe(0)
+    expect(readFileSync(join(data, 'project-secret'), 'utf8')).toMatch(/^[0-9a-f]{64}$/)
+  })
+})
+
+const registered = { session_id: ulid(), session_state: 'pending_owner', session_name: 'Demo', heartbeat_seconds: 30, min_plugin: '0.1.0' }
+function setup(post: (path: string, body: any) => Promise<unknown>) {
+  const calls: Array<{ path: string; body: any }> = []
+  const states: string[] = []
+  const controller = new AbortController()
+  const instance = createInstance({
+    id: ulid(),
+    api: { post: async (path: string, body: unknown) => { calls.push({ path, body }); return post(path, body) } } as any,
+    details: { project_ref: 'a'.repeat(64), project_name: 'Demo', computer_name: 'LAPTOP', client: { plugin: '0.1.0', claude_code: '2.1.355', os: 'linux' } },
+    status: () => ({ active_task_id: null, waiting_in_window: true }),
+    onState: (s) => states.push(s),
+    timeScale: 0.001,
+    signal: controller.signal,
+    log: () => {},
+  })
+  return { instance, calls, states, stop: () => controller.abort() }
+}
+const until = async (check: () => boolean) => { for (let i = 0; i < 400 && !check(); i++) await new Promise((r) => setTimeout(r, 5)); expect(check()).toBe(true) }
+
+describe('instance', () => {
+  it('registers, then sends heartbeats with the status of the window', async () => {
+    const s = setup(async (path) => (path === '/instances' ? registered : undefined))
+    s.instance.start()
+    await s.instance.ready()
+    await until(() => s.calls.length >= 3)
+    s.stop()
+    expect(s.calls[0]!.body).toMatchObject({ instance_id: s.instance.id, project_name: 'Demo', channel: 'unknown' })
+    expect(s.calls[1]).toEqual({ path: `/instances/${s.instance.id}/heartbeat`, body: { active_task_id: null, waiting_in_window: true } })
+    expect(s.states).toEqual(['pending_owner'])
+  })
+
+  it('tells a waiting tool when ReachPath cannot be reached, and keeps trying', async () => {
+    let attempts = 0
+    const s = setup(async (path) => {
+      if (path !== '/instances') return undefined
+      if (++attempts < 3) throw new ApiError('unavailable', 'down')
+      return registered
+    })
+    s.instance.start()
+    await expect(s.instance.ready()).rejects.toMatchObject({ code: 'unavailable' })
+    await until(() => attempts === 3)
+    await s.instance.ready()
+    s.stop()
+  })
+
+  it('stops when the key no longer works and says so', async () => {
+    const s = setup(async () => { throw new ApiError('key_invalid', 'gone') })
+    s.instance.start()
+    await expect(s.instance.ready()).rejects.toMatchObject({ code: 'key_invalid' })
+    await new Promise((r) => setTimeout(r, 80))
+    expect(s.calls).toHaveLength(1)
+    s.stop()
+  })
+
+  it('registers again when the server no longer knows the instance', async () => {
+    let known = true
+    const s = setup(async (path) => {
+      if (path === '/instances') { known = true; return registered }
+      if (known) { known = false; throw new ApiError('not_found', 'x') }
+      return undefined
+    })
+    s.instance.start()
+    await until(() => s.calls.filter((c) => c.path === '/instances').length >= 2)
+    s.stop()
+  })
+})
