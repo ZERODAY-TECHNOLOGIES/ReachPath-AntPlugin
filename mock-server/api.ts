@@ -137,7 +137,7 @@ export class Api {
     const seen: SeenRequest = { method, path, status: "dropped", idempotencyKey: header(request, HEADERS.idempotencyKey) };
     this.seen.push(seen);
     if (fault?.drop === "before") {
-      request.destroy();
+      request.socket.destroy();
       return;
     }
     if (fault && fault.drop === undefined) {
@@ -164,7 +164,7 @@ export class Api {
     }
 
     if (fault?.drop === "after") {
-      request.destroy();
+      request.socket.destroy();
       return;
     }
     if ("stream" in reply) {
