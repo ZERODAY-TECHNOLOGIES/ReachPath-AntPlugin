@@ -43,9 +43,10 @@ function tokenize(glob: string): Token[] {
       tokens.push("any");
       i += 2;
     } else {
-      const char = glob[i] as string;
+      // A whole character, as in the name: an emoji takes two places in a string.
+      const char = String.fromCodePoint(glob.codePointAt(i) as number);
       tokens.push(char === "*" ? "star" : char === "?" ? "one" : { char });
-      i += 1;
+      i += char.length;
     }
   }
   return tokens;

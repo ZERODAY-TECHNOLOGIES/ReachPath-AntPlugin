@@ -173,7 +173,7 @@ function connectToReachPath() {
       case "task.available":
         return void notices.available({ ...event.data, requested_by: event.data.requested_by.name });
       case "task.answered":
-        if (tools.status().active_task_id === event.data.task_id) void notices.answered(event.data);
+        if (tools.hearsAnswers(event.data.task_id)) void notices.answered(event.data);
         return;
       case "task.cancelled":
         if (tools.cancelled(event.data.task_id)) void notices.cancelled(event.data);

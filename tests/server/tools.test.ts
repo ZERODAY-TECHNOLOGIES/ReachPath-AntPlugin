@@ -29,7 +29,7 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 /** The note the guard writes, in the documented shape. */
-const guard = (state: "accepting" | "question" | "task", over: Record<string, unknown> = {}) => {
+const guard = (state: "accepting" | "question" | "task" | "closing", over: Record<string, unknown> = {}) => {
   mkdirSync(join(data, "guard"), { recursive: true });
   const note = { v: 1, state, task_id: task, read_roots: [], permission_mode: "plan", updated_at: new Date().toISOString(), ...over };
   writeFileSync(join(data, "guard", "s1.json"), JSON.stringify(note));
@@ -49,6 +49,10 @@ const accepted = (over: Record<string, unknown> = {}) => ({
   expires_at: "2030-01-01T00:00:00Z",
   ...over,
 });
+
+/** A request that never answers. */
+const stuck = (signal: AbortSignal) =>
+  new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new ApiError("cancelled", "The request was cancelled."))));
 
 type Reply = unknown | ((body: any) => unknown);
 function setup(replies: Record<string, Reply>, options: Partial<Parameters<typeof createTools>[0]> = {}) {
@@ -303,6 +307,59 @@ describe("tasks", () => {
   });
 });
 
+describe("a question whose limits are not on in this window, as after /clear", () => {
+  const replies = () => ({
+    [t("accept")]: accepted({ kind: "question", text: "HIDDEN" }),
+    [t("questions")]: { question_id: question },
+    [t("answers")]: { answers: [{ question_id: question, text: "HIDDEN", answered_by: person }] },
+  });
+  const lose = () => rmSync(join(data, "guard"), { recursive: true });
+
+  it("does not show the answers, and does not announce them", async () => {
+    guard("accepting");
+    const { call, calls, tools } = setup(replies());
+    await call("task_accept", { task_id: task });
+    guard("question");
+    await call("task_ask", { task_id: task, question: "Which one?" });
+    expect(tools.hearsAnswers(task)).toBe(true);
+    expect(await tools.newAnswers(AbortSignal.timeout(1000))).toHaveLength(1);
+    const before = calls.length;
+    for (const change of [lose, () => guard("task"), () => guard("closing")]) {
+      change();
+      const body = await call("task_answers", { task_id: task });
+      expect(body).toMatchObject({ ok: false, code: "guard_unavailable" });
+      expect(body.message).toContain("task_release");
+      expect(tools.hearsAnswers(task)).toBe(false);
+      expect(await tools.newAnswers(AbortSignal.timeout(1000))).toEqual([]);
+    }
+    expect(calls).toHaveLength(before);
+    guard("question");
+    expect(await call("task_answers", { task_id: task })).toMatchObject({ ok: true });
+  });
+
+  it("does not show an answer when the limits ended while it was on its way", async () => {
+    guard("accepting");
+    const { call } = setup({
+      ...replies(),
+      [t("answers")]: () => {
+        lose();
+        return { answers: [{ question_id: question, text: "HIDDEN", answered_by: person }] };
+      },
+    });
+    await call("task_accept", { task_id: task });
+    const body = await call("task_answers", { task_id: task });
+    expect(body).toMatchObject({ code: "guard_unavailable" });
+    expect(JSON.stringify(body)).not.toContain("HIDDEN");
+  });
+
+  it("shows no answers for something this window does not work on", async () => {
+    const { call, calls, tools } = setup(replies());
+    expect(await call("task_answers", { task_id: task })).toMatchObject({ code: "invalid" });
+    expect(tools.hearsAnswers(task)).toBe(false);
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("a window that lost the conversation, as after /clear", () => {
   it("still says which task it works on, and can give it back", async () => {
     guard("accepting");
@@ -330,6 +387,65 @@ describe("taking the window back", () => {
     expect(await call("task_release", { task_id: task })).toMatchObject({ code: "unavailable" });
     expect(tools.status().active_task_id).toBeNull();
   });
+  it("works when the window has lost its registration too", async () => {
+    guard("accepting");
+    let lost = false;
+    const down = () => (lost ? Promise.reject(new ApiError("unavailable", "Down.")) : Promise.resolve());
+    const { call, tools } = setup({ [t("accept")]: accepted() }, { ready: down });
+    await call("task_accept", { task_id: task });
+    lost = true;
+    const listed = await call("tasks_list");
+    expect(listed).toMatchObject({ code: "unavailable" });
+    expect(listed.message).toContain(task);
+    expect(await call("task_release", { task_id: task })).toMatchObject({ code: "unavailable" });
+    expect(tools.status().active_task_id).toBeNull();
+    expect((await call("tasks_list")).message).toBe("Down.");
+  });
+
+  it.each(["the registration", "the request"])("does not wait long when %s hangs", async (where) => {
+    guard("accepting");
+    let hangs = false;
+    const { call, tools } = setup(
+      { [t("accept")]: accepted() },
+      {
+        ownerWaitMs: 50,
+        ready: () => (hangs && where === "the registration" ? new Promise(() => {}) : Promise.resolve()),
+        api: {
+          get: (_path: string, _schema: unknown, { signal }: any) => stuck(signal),
+          post: (path: string, _body: unknown, _schema: unknown, { signal }: any) =>
+            path === t("accept") ? Promise.resolve(accepted()) : stuck(signal),
+        } as any,
+      },
+    );
+    await call("task_accept", { task_id: task });
+    hangs = true;
+    const started = performance.now();
+    const listed = await call("tasks_list");
+    expect(listed).toMatchObject({ code: "unavailable" });
+    expect(listed.message).toContain(task);
+    expect(await call("task_release", { task_id: task })).toMatchObject({ code: "unavailable" });
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(tools.status().active_task_id).toBeNull();
+  });
+
+  it.each([
+    ["question", "task_finish", 1],
+    ["question", "task_release", 1],
+    ["task", "task_finish", 0],
+    ["task", "task_release", 0],
+  ])("says that a %s left the window with %s", async (kind, how, times) => {
+    guard("accepting");
+    const left: unknown[] = [];
+    const { call } = setup(
+      { [t("accept")]: accepted({ kind }), [t("finish")]: new ApiError("task_closed", "x"), [t("release")]: { state: "queued" } },
+      { onHandedOver: (...args) => left.push(args) },
+    );
+    await call("task_accept", { task_id: task });
+    guard(kind as "question");
+    await call(how, how === "task_finish" ? { task_id: task, outcome: "done", answer: "x" } : { task_id: task });
+    expect(left).toEqual(times ? [[task, how.slice(5)]] : []);
+  });
+
   it("keeps the task when only the progress was refused", async () => {
     guard("accepting");
     const { call, tools } = setup({
@@ -518,6 +634,13 @@ describe("project_search", () => {
     expect(await find("{a,{ab,x}}.ts")).toEqual(["docs/a.ts", "docs/ab.ts", "docs/deep/er/a.ts"]);
     expect(await find("a.[t]s")).toEqual([]);
     expect(await find("{a.ts")).toEqual([]);
+  });
+  it("matches characters outside the basic plane, one for each ?", async () => {
+    writeFileSync(join(project, "docs", "plan 😀.md"), "x");
+    const find = async (pattern: string) => (await search({ pattern }, ["docs"])).files;
+    for (const pattern of ["plan 😀.md", "*😀*", "plan ?.md", "{x,plan 😀}.md"]) expect(await find(pattern)).toEqual(["docs/plan 😀.md"]);
+    expect(await find("plan ??.md")).toEqual([]);
+    expect(await find("plan 😁.md")).toEqual([]);
   });
   it.each(["*?".repeat(11) + "#", "*a".repeat(90) + "#", "**/*".repeat(45) + "#", "{a,b}".repeat(40)])("answers fast for %s", async (pattern) => {
     writeFileSync(join(project, "docs", "a".repeat(200)), "x");

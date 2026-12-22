@@ -28,8 +28,8 @@ import { cleanName } from "./notices.ts";
 
 const OUTSIDE_CONTENT = "This task was shaped by outside content. A person approved the exact text below.";
 
-/** The owner is waiting for the window, so giving a task back does not go through all the retries. */
-const RELEASE_RETRIES = 2;
+/** While the owner waits for the window, everything ends within this time, also when ReachPath does not answer. */
+const OWNER_WAIT_MS = 5_000;
 
 export type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: true };
 type Context = { signal?: AbortSignal | undefined };
@@ -52,6 +52,7 @@ export type ToolsOptions = {
   /** A question left this window, and the turn still has its limits. */
   onHandedOver: (...args: Parameters<HandedOver>) => void;
   log: Log;
+  ownerWaitMs?: number;
 };
 
 /** Refusals decided here, not by ReachPath. */
@@ -101,6 +102,22 @@ export function createTools(options: ToolsOptions) {
     return state !== undefined && state !== "task";
   };
 
+  /** Whether the guard limits this window to a question. A text from the person who asked may be shown only then. */
+  const isLimited = (id: string) => {
+    const state = guardNote(id)?.state.state;
+    return state === "accepting" || state === "question";
+  };
+  const hearsAnswers = (id: string) => active?.id === id && (active.kind === "task" || isLimited(id));
+  const checkAnswers = (id: string) => {
+    if (active?.id !== id) throw new ToolError("invalid", "This window does not work on this task.");
+    if (!hearsAnswers(id)) {
+      throw new ToolError(
+        "guard_unavailable",
+        "The limits of this question are not on in this window any more, for example after /clear, so the answers are not shown. Give the question back with task_release.",
+      );
+    }
+  };
+
   /** Runs a request about a task, and forgets the task when ReachPath says it is over. */
   async function about<T>(id: string, request: () => Promise<T>, alsoOver: string[] = []): Promise<T> {
     try {
@@ -142,10 +159,7 @@ export function createTools(options: ToolsOptions) {
       async (_input, { signal }) => {
         // After /clear the model no longer knows the task, but the window still holds it.
         const mine = active && { in_progress: { id: active.id, kind: active.kind, title: active.title } };
-        const { tasks } = await api.get(paths.tasks(), TaskListResponse, { signal }).catch((error: unknown) => {
-          if (mine && error instanceof ApiError) throw new ToolError(error.code, `${error.message} This window works on task ${mine.in_progress.id}.`);
-          throw error;
-        });
+        const { tasks } = await api.get(paths.tasks(), TaskListResponse, { signal });
         return {
           ...mine,
           tasks: tasks.map((task) => ({
@@ -179,8 +193,7 @@ export function createTools(options: ToolsOptions) {
         const task = await about(input.task_id, () => api.post(paths.accept(input.task_id), body, AcceptResponse, { signal }));
 
         if (task.kind === "question") {
-          const state = guardNote(task.id)?.state.state;
-          if (state !== "accepting" && state !== "question") {
+          if (!isLimited(task.id)) {
             log("guard_missing", { task_id: task.id });
             forget(task.id);
             await api.post(
@@ -258,7 +271,10 @@ export function createTools(options: ToolsOptions) {
       { task_id },
       { readOnly: true },
       async (input, { signal }) => {
+        checkAnswers(input.task_id);
         const answers = await readAnswers(input.task_id, signal);
+        // The limits may have ended meanwhile.
+        checkAnswers(input.task_id);
         for (const answer of answers) if (active?.id === input.task_id) active.open.delete(answer.question_id);
         return {
           answers: answers.map((answer) => ({
@@ -337,13 +353,8 @@ export function createTools(options: ToolsOptions) {
       },
       {},
       async (input, { signal }) => {
-        // The owner takes the window back even when ReachPath does not answer: without heartbeats the task ends there too.
-        const question = isQuestion(input.task_id);
-        forget(input.task_id);
-        if (question) options.onHandedOver(input.task_id, "release");
         const { state } = await api.post(paths.release(input.task_id), { reason: mask(input.reason) }, TaskStateResponse, {
           signal,
-          retries: RELEASE_RETRIES,
         });
         log("task_released", { task_id: input.task_id, state });
         return { state };
@@ -406,6 +417,24 @@ export function createTools(options: ToolsOptions) {
     );
   }
 
+  /** The owner takes the window back even when ReachPath does not answer: without heartbeats the task ends there too. */
+  function giveBack(id: string) {
+    const question = isQuestion(id);
+    forget(id);
+    if (question) options.onHandedOver(id, "release");
+  }
+
+  /** Nobody waits longer than this for the way out: to learn which task is in progress, and to give it back. */
+  async function withLimit<T>(outer: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const limit = AbortSignal.timeout(options.ownerWaitMs ?? OWNER_WAIT_MS);
+    const late = new Promise<never>((_, reject) => {
+      limit.addEventListener("abort", () =>
+        reject(new ApiError("unavailable", "ReachPath cannot be reached right now. Try again later.")),
+      );
+    });
+    return Promise.race([work(outer ? AbortSignal.any([outer, limit]) : limit), late]);
+  }
+
   async function readAnswers(id: string, signal?: AbortSignal, retries?: number) {
     return (
       await about(id, () =>
@@ -454,9 +483,16 @@ export function createTools(options: ToolsOptions) {
               .slice(0, 500)}`,
           );
         }
-        await options.ready();
-        return result({ ok: true, ...(await entry.run(input.data, context)) });
+        if (name === "task_release") giveBack(String(input.data["task_id"]));
+        const work = async (signal: AbortSignal | undefined) => {
+          await options.ready();
+          return entry.run(input.data, { signal });
+        };
+        const isWayOut = name === "task_release" || (name === "tasks_list" && active !== null);
+        return result({ ok: true, ...(await (isWayOut ? withLimit(context.signal, work) : work(context.signal))) });
       } catch (error) {
+        if (name === "tasks_list" && active && error instanceof ApiError)
+          return failure(error.code, `${error.message} This window works on task ${active.id}.`);
         if (error instanceof ToolError || error instanceof ApiError) return failure(error.code, error.message);
         if (error instanceof FileRefused) return failure("file_refused", error.message);
         log("tool_failed", { code: "internal" });
@@ -470,11 +506,13 @@ export function createTools(options: ToolsOptions) {
         waiting_in_window: active !== null && guardNote(active.id)?.state.waiting === true,
       };
     },
+    /** Whether an answer about this task may reach the conversation of this window. */
+    hearsAnswers,
     /** Questions sent with task_ask that have no answer yet. */
     openQuestions: () => (active ? [...active.open] : []),
     /** For the periodic check: which of the open questions were answered. */
     async newAnswers(signal: AbortSignal): Promise<Array<{ task_id: string; question_id: string }>> {
-      if (!active?.open.size) return [];
+      if (!active?.open.size || !hearsAnswers(active.id)) return [];
       const { id, open } = active;
       const answers = await readAnswers(id, signal, 0);
       return answers
