@@ -24144,6 +24144,7 @@ function readHistory(dataDir, sessionId) {
     let raw = JSON.parse(readFileSync2(historyFile(dataDir, sessionId), "utf8"));
     return {
       tasks: isTextList(raw?.tasks) ? raw.tasks : [],
+      left: isTextList(raw?.left) ? raw.left : [],
       start: typeof raw?.start == "string" ? raw.start : "",
       checked: raw?.checked === !0,
       risky: raw?.risky === !0,
@@ -24151,7 +24152,7 @@ function readHistory(dataDir, sessionId) {
       ended: raw?.ended === !0
     };
   } catch {
-    return { tasks: [], start: "", checked: !1, risky: !1, waited: "", ended: !1 };
+    return { tasks: [], left: [], start: "", checked: !1, risky: !1, waited: "", ended: !1 };
   }
 }
 function historyFile(dataDir, sessionId) {
@@ -24197,7 +24198,7 @@ function cleanupGuardStates(dataDir, now = Date.now()) {
         let read = readGuardState(dataDir, sessionId);
         if (read.status !== "ok" || read.state.state !== "task") continue;
       }
-      let settled = name.endsWith(".seen") ? readHistory(dataDir, name.slice(0, -5)).tasks : [];
+      let { tasks, left } = name.endsWith(".seen") ? readHistory(dataDir, name.slice(0, -5)) : { tasks: [], left: [] }, settled = [...tasks, ...left];
       if (settled.some((id) => open2.includes(id)) || now - statSync(path).mtimeMs <= (settled.length > 0 ? SETTLED_MAX_AGE_MS : MAX_AGE_MS)) continue;
       rmSync(path, { force: !0 }), removed += 1;
     } catch {

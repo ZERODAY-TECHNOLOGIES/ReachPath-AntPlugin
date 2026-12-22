@@ -100,6 +100,7 @@ function readHistory(dataDir, sessionId) {
     let raw = JSON.parse(readFileSync(historyFile(dataDir, sessionId), "utf8"));
     return {
       tasks: isTextList(raw?.tasks) ? raw.tasks : [],
+      left: isTextList(raw?.left) ? raw.left : [],
       start: typeof raw?.start == "string" ? raw.start : "",
       checked: raw?.checked === !0,
       risky: raw?.risky === !0,
@@ -107,11 +108,20 @@ function readHistory(dataDir, sessionId) {
       ended: raw?.ended === !0
     };
   } catch {
-    return { tasks: [], start: "", checked: !1, risky: !1, waited: "", ended: !1 };
+    return { tasks: [], left: [], start: "", checked: !1, risky: !1, waited: "", ended: !1 };
   }
 }
 function updateHistory(dataDir, sessionId, change) {
   writeWhole(dataDir, historyFile(dataDir, sessionId), { ...readHistory(dataDir, sessionId), ...change });
+}
+function listLeftBehind(dataDir) {
+  let names;
+  try {
+    names = readdirSync(guardDir(dataDir));
+  } catch {
+    return [];
+  }
+  return names.filter((name) => name.endsWith(".seen")).map((name) => name.slice(0, -5)).filter((sessionId) => isSessionId(sessionId) && readHistory(dataDir, sessionId).left.length > 0);
 }
 function historyFile(dataDir, sessionId) {
   return guardFile(dataDir, sessionId).replace(/json$/, "seen");
@@ -146,7 +156,15 @@ function dropOtherSessions(dataDir, options) {
   if (hostPid <= 0) return;
   let matches = (state) => state.task_id === taskId && state.host_pid === hostPid;
   for (let { sessionId, state } of listGuardStates(dataDir))
-    sessionId === keepSession || !matches(state) || updateGuardState(dataDir, sessionId, (read) => read.status === "ok" && matches(read.state) ? null : void 0);
+    sessionId === keepSession || !matches(state) || updateGuardState(dataDir, sessionId, (read) => {
+      if (!(read.status !== "ok" || !matches(read.state))) {
+        if (read.state.state === "question" || read.state.state === "accepting") {
+          let { left } = readHistory(dataDir, sessionId);
+          updateHistory(dataDir, sessionId, { left: [...left.filter((id) => id !== taskId), taskId] });
+        }
+        return null;
+      }
+    });
 }
 function isTextList(value) {
   return Array.isArray(value) && value.every((item) => typeof item == "string");
@@ -506,7 +524,8 @@ function mayHoldSecrets(directory, maxEntries = MAX_ENTRIES) {
 }
 
 // src/guard/run.ts
-var HISTORY_WAIT_MS = 1500, FAILED = "ReachPath's safety check failed. Run /plugin and disable ReachPath to continue without it.", QUESTION = "ReachPath question in progress: only reading in the shared folders is allowed. Answer with task_finish, or use /reachpath:stop.", SEARCH = "ReachPath question in progress: this folder is too large to check or holds files that may not be searched. Search a subfolder, or use Glob and Read.", CLOSING = "This ReachPath question was handed over. Its limits end with this turn: stop here.", UNREADABLE = "ReachPath's guard state cannot be read, so it cannot tell what is allowed. Use /reachpath:stop, or start a new session.", UNCHECKED = "ReachPath cannot read this conversation, so it cannot tell whether a question is open in it. Use /reachpath:stop, or start a new session.", accepting = (id) => `ReachPath task ${id} is being accepted: only ReachPath tools are allowed. Accept it again, or use /reachpath:stop to leave.`, busy = (id) => `This window already has ReachPath task ${id}. Finish or release it first.`, TASK_ID = /^[A-Za-z0-9_-]{1,64}$/, NO_ID = "?";
+var HISTORY_WAIT_MS = 1500, FAILED = "ReachPath's safety check failed. Run /plugin and disable ReachPath to continue without it.", QUESTION = "ReachPath question in progress: only reading in the shared folders is allowed. Answer with task_finish, or use /reachpath:stop.", SEARCH = "ReachPath question in progress: this folder is too large to check or holds files that may not be searched. Search a subfolder, or use Glob and Read.", CLOSING = "This ReachPath question was handed over. Its limits end with this turn: stop here.", UNREADABLE = "ReachPath's guard state cannot be read, so it cannot tell what is allowed. Use /reachpath:stop, or start a new session.", unchecked = (source) => "ReachPath cannot read this conversation, so it cannot tell whether a question is open in it. Use /reachpath:stop, or start a new session." + // A copy keeps the text, so this helps only the next ones.
+(source === void 0 ? "" : ` Another conversation still holds a question. To keep this from coming back, the user can open that one in a terminal with claude --resume ${source} and type /reachpath:stop there.`), accepting = (id) => `ReachPath task ${id} is being accepted: only ReachPath tools are allowed. Accept it again, or use /reachpath:stop to leave.`, busy = (id) => `This window already has ReachPath task ${id}. Finish or release it first.`, TASK_ID = /^[A-Za-z0-9_-]{1,64}$/, NO_ID = "?";
 function runGuard(command, input2, env, hostPid, historyWaitMs = HISTORY_WAIT_MS) {
   try {
     let context = { data: env.CLAUDE_PLUGIN_DATA ?? "", project: env.CLAUDE_PROJECT_DIR || void 0, hostPid, historyWaitMs };
@@ -560,8 +579,8 @@ function rememberMode({ session_id, raw }, context, begins = !1) {
     }
 }
 function pre(call, context) {
-  let unchecked = checkHistory(call, context);
-  if (unchecked !== null) return unchecked;
+  let refusal = checkHistory(call, context);
+  if (refusal !== null) return refusal;
   if (goOn(call, context), settleAccept(call, context), call.own === "task_accept") return preAccept(call, context);
   let read = readGuardState(context.data, call.session_id);
   if (read.status === "none") return null;
@@ -611,7 +630,7 @@ function start(hook, context) {
     updateHistory(context.data, session_id, {
       start: isStillFork ? "fork" : typeof source == "string" ? source : "",
       checked: isNew,
-      risky: !isNew && (isStillFork && before.risky || openElsewhere(session_id, context).length > 0),
+      risky: !isNew && (isStillFork && before.risky || questionHolders(session_id, context).length > 0),
       waited: "",
       ended: !1
     });
@@ -624,7 +643,7 @@ function checkHistory(call, context) {
   if (readGuardState(context.data, call.session_id).status !== "none") return null;
   let history = readHistory(context.data, call.session_id);
   if (history.checked) return null;
-  let elsewhere = openElsewhere(call.session_id, context), isRisky = history.risky || elsewhere.length > 0, path = call.raw.transcript_path, isOwnFile = !isSubagent(call.raw) || basename(String(path)) === `${call.session_id}.jsonl`, deadline = Date.now() + (history.waited === call.prompt_id && call.prompt_id !== "" ? 0 : context.historyWaitMs), transcript = readTranscript(path);
+  let elsewhere = openElsewhere(call.session_id, context), sources = questionHolders(call.session_id, context), isRisky = history.risky || sources.length > 0, path = call.raw.transcript_path, isOwnFile = !isSubagent(call.raw) || basename(String(path)) === `${call.session_id}.jsonl`, deadline = Date.now() + (history.waited === call.prompt_id && call.prompt_id !== "" ? 0 : context.historyWaitMs), transcript = readTranscript(path);
   for (; ; ) {
     let found = typeof transcript == "string" ? null : findOpenQuestion(transcript, elsewhere.map(({ state }) => state.task_id), history.start !== "resume");
     if (found && !history.tasks.includes(found.taskId)) {
@@ -640,14 +659,14 @@ function checkHistory(call, context) {
     if (history.start === "" && !isRisky || leadsOut(call)) return null;
     let before = size(transcript);
     do {
-      if (Date.now() >= deadline) return notWhole(call, context, transcript, isRisky, isOwnFile);
+      if (Date.now() >= deadline) return notWhole(call, context, transcript, { isRisky, source: sources[0], isOwnFile });
       sleep(20), transcript = readTranscript(path);
     } while (size(transcript) === before);
   }
 }
-function notWhole(call, context, transcript, isRisky, isOwnFile) {
+function notWhole(call, context, transcript, { isRisky, source, isOwnFile }) {
   let { start: start2 } = readHistory(context.data, call.session_id);
-  return isRisky || !(typeof transcript != "string" || transcript === "missing" && start2 === "fork") ? (noteHistory(call, context, { waited: call.prompt_id }), UNCHECKED) : (noteHistory(call, context, isOwnFile ? { checked: !0 } : { waited: call.prompt_id }), null);
+  return (typeof transcript != "string" ? isRisky && start2 !== "resume" : isRisky || transcript !== "missing" || start2 !== "fork") ? (noteHistory(call, context, { waited: call.prompt_id }), unchecked(source)) : (noteHistory(call, context, isOwnFile ? { checked: !0 } : { waited: call.prompt_id }), null);
 }
 function noteHistory(call, context, change) {
   try {
@@ -666,6 +685,10 @@ function openElsewhere(ownSession, context) {
   return listGuardStates(context.data).filter(
     ({ sessionId, state }) => sessionId !== ownSession && state.state !== "task" && state.ended_prompt === ""
   );
+}
+function questionHolders(ownSession, context) {
+  let left = listLeftBehind(context.data).filter((sessionId) => sessionId !== ownSession);
+  return [...openElsewhere(ownSession, context).map(({ sessionId }) => sessionId), ...left];
 }
 function goOn(call, context) {
   if (call.own === null || call.own === "task_accept" || call.own === "task_release") return;
@@ -792,8 +815,11 @@ function handedOver(call, context) {
     if (read.status === "unreadable") return call.own === "task_release" ? close() : void 0;
     if (read.state.task_id !== id) return;
     if (read.state.state === "task") return null;
-    let { tasks } = readHistory(context.data, call.session_id);
-    return tasks.includes(id) || updateHistory(context.data, call.session_id, { tasks: [...tasks, id] }), { ...read.state, state: "closing", waiting: !1, updated_at: now() };
+    let { tasks, left } = readHistory(context.data, call.session_id);
+    return updateHistory(context.data, call.session_id, {
+      tasks: tasks.includes(id) ? tasks : [...tasks, id],
+      left: left.filter((other) => other !== id)
+    }), { ...read.state, state: "closing", waiting: !1, updated_at: now() };
   }), dropOtherSessions(context.data, { taskId: id, keepSession: call.session_id, hostPid: context.hostPid });
 }
 function end(sessionId, context) {
