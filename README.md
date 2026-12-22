@@ -2,23 +2,59 @@
 
 Connects a Claude Code window to your organization's ReachPath assistant. People you allow can ask the window a question or give it a task, and the window sends back the answer. You can also look up companies in your ReachPath CRM without leaving Claude Code.
 
-**Status: in development. There is nothing to install yet.**
+**Status: in development. There is nothing to install yet.** The plugin in this repository is built without a ReachPath address, so it starts but does not connect.
 
 ## What it does
 
 - The owner of the window decides who can use it: ask only, tasks with the owner's approval, or direct tasks.
-- While a question is being answered, the plugin blocks file changes and commands.
+- While a question is being answered, the plugin blocks file changes and commands. Only reading in the folders you share is possible.
 - Claude Code permission prompts stay with the owner, at the computer.
+
+| You type | What happens |
+|---|---|
+| `/reachpath:tasks` | shows what is waiting for this window and takes one task |
+| `/reachpath:stop` | gives the current task back and frees the window |
 
 ## What it does not do
 
-- It does not send your conversation to ReachPath. Only the task status, the answer and the files handed over for that task are sent.
+- It does not send your conversation to ReachPath. Only the task status, the answer and the files handed over for that task are sent. The full list is in [PRIVACY.md](PRIVACY.md).
 - It does not ask for, see or store your Claude login.
 - It does not change your Claude Code permissions.
 
 ## Requirements
 
-A ReachPath account, Claude Code 2.1.295 or later, and Node.js 20 or later.
+A ReachPath account, Claude Code 2.1.295 or later, and Node.js 20 or later, installed as a real program that `node` starts.
+
+## Tools Claude gets
+
+`tasks_list`, `task_accept`, `task_progress`, `task_ask`, `task_answers`, `task_finish` and `task_release` for the work, `crm_search` and `crm_get` for reading companies. On macOS and Linux there is also `project_search`, which finds files in the shared folders while a question is being answered.
+
+## Development
+
+```bash
+npm ci
+npm test
+npm run typecheck
+npm run build            # dist/, committed; must match the sources
+npm run build -- --dev   # dist-dev/, not committed
+```
+
+The address of ReachPath is fixed in `dist/server.mjs` by the build, from the variable `REACHPATH_BUILD_URL`. Without it, the tools answer that the plugin is not configured.
+
+The development build reads `REACHPATH_DEV_URL` when it starts and accepts only `127.0.0.1`. To try the plugin with the mock server, start the server in one terminal:
+
+```bash
+npm run mock -- --port 4010
+```
+
+It prints a computer key. Everything in it is made up and disappears when it stops. In another terminal, install the development build with that key and start Claude Code:
+
+```bash
+claude plugin install reachpath --marketplace ./dist-dev/plugin --config computer_key=<the printed key>
+REACHPATH_DEV_URL=http://127.0.0.1:4010 claude
+```
+
+`dist/THIRD-PARTY-LICENSES.txt` has the licenses of the packages inside the built files.
 
 ## License
 
