@@ -27,6 +27,7 @@ export class Window {
   readonly project = join(this.base, "demo");
   session = "session-1";
   hostPid = 4242;
+  prompt_id: string | undefined = "p1";
 
   constructor() {
     for (const dir of ["docs/deep", "src", ".git", "mixed"]) mkdirSync(join(this.project, dir), { recursive: true });
@@ -47,6 +48,7 @@ export class Window {
       transcript_path: this.transcript(),
       cwd: this.project,
       permission_mode: "default",
+      prompt_id: this.prompt_id,
       hook_event_name: event,
       ...fields,
     });
@@ -59,7 +61,7 @@ export class Window {
     const line = (value: unknown) => appendFileSync(this.transcript(), `${JSON.stringify(value)}\n`);
     line({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: call.tool, input: call.input }] } });
     if (answer === "pending") return;
-    const content = answer === "ok" ? [{ type: "text", text: JSON.stringify(text) }] : "The user doesn't want to proceed with this tool use.";
+    const content = typeof text === "string" ? text : answer === "ok" ? [{ type: "text", text: JSON.stringify(text) }] : "The user doesn't want to proceed with this tool use.";
     line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, ...(answer === "error" ? { is_error: true } : {}) }] } });
   }
   prompt(promptId: string, text = "hello") {
@@ -102,6 +104,15 @@ export class Window {
   }
   stop(fields: Record<string, unknown> = {}): GuardOutcome {
     return this.run("stop", this.body("Stop", { stop_hook_active: false, ...fields }));
+  }
+
+  start(source: string): GuardOutcome {
+    return this.run("start", this.body("SessionStart", { source, prompt_id: undefined }));
+  }
+  /** The turn stops and the person writes again. */
+  nextPrompt(prompt = `${this.prompt_id}-next`): void {
+    this.stop();
+    this.prompt_id = prompt;
   }
 
   accept(kind: "question" | "task", readRoots: string[] = ["docs"], id = TASK): void {

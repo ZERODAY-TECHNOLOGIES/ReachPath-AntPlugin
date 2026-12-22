@@ -5,9 +5,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   cleanupGuardStates,
   deleteGuardState,
+  dropOtherSessions,
+  findAcceptCall,
   findGuardSession,
   guardFile,
   isSessionId,
+  readHistory,
+  updateHistory,
   readGuardState,
   updateGuardState,
   writeGuardState,
@@ -153,6 +157,20 @@ describe("cleanup", () => {
     expect(cleanupGuardStates(data)).toBe(4);
     expect(readdirSync(join(data, "guard"))).toEqual(["new.json"]);
   });
+  it("keeps which questions a session settled for 90 days, and longer while any file names one of them", () => {
+    writeGuardState(data, "a", state());
+    updateHistory(data, "named", { tasks: [TASK] });
+    updateHistory(data, "recent", { tasks: [OTHER] });
+    updateHistory(data, "old", { tasks: [OTHER] });
+    updateHistory(data, "none", { checked: true });
+    age("named.seen", 400);
+    age("recent.seen", 89);
+    age("old.seen", 91);
+    age("none.seen", 8);
+    expect(cleanupGuardStates(data)).toBe(2);
+    expect(readHistory(data, "named").tasks).toEqual([TASK]);
+    expect(readdirSync(join(data, "guard")).sort()).toEqual(["a.json", "named.seen", "recent.seen"]);
+  });
   it.each(["question", "accepting", "closing"] as const)("never frees %s by age alone", (name) => {
     writeGuardState(data, "s1", state({ state: name }));
     age("s1.json", 400);
@@ -167,45 +185,85 @@ describe("cleanup", () => {
   it("does nothing without a guard folder", () => expect(cleanupGuardStates(data)).toBe(0));
 });
 
-describe("finding this window's file from the server", () => {
-  const find = (o: { taskId?: string; envId?: string; ppid?: number }) =>
-    findGuardSession(data, {
-      ...(o.taskId === undefined ? {} : { taskId: o.taskId }),
+describe("the accept call the server is answering", () => {
+  const now = Date.parse("2026-01-02T03:05:00.000Z");
+  const find = (o: { toolUseId?: string; envId?: string; ppid?: number; taskId?: string; now?: number } = {}) =>
+    findAcceptCall(data, {
+      taskId: o.taskId ?? TASK,
+      ...(o.toolUseId === undefined ? {} : { toolUseId: o.toolUseId }),
       env: o.envId === undefined ? {} : { CLAUDE_CODE_SESSION_ID: o.envId },
-      ppid: o.ppid ?? 999,
+      ppid: o.ppid ?? 10,
+      now: o.now ?? now,
     });
-  it("uses the session id Claude Code gave the server", () => {
-    writeGuardState(data, "mine", state());
+  const open = (over: Partial<GuardState> = {}) => state({ state: "accepting", accept_calls: ["toolu_1"], ...over });
+
+  it("is found by its id, whatever the session is called now", () => {
+    writeGuardState(data, "old", state({ permission_mode: "default" }));
+    writeGuardState(data, "current", open({ permission_mode: "bypassPermissions" }));
+    expect(find({ toolUseId: "toolu_1", envId: "old", ppid: 999 })).toEqual({
+      sessionId: "current",
+      state: open({ permission_mode: "bypassPermissions" }),
+    });
+  });
+  it("is not there when no hook announced it, even next to an open file of the same task", () => {
+    writeGuardState(data, "old", state());
+    writeGuardState(data, "older", open({ accept_calls: ["toolu_0"] }));
+    expect(find({ toolUseId: "toolu_1", envId: "old" })).toBeNull();
+    expect(find({ toolUseId: "" })).toBeNull();
+  });
+  it("is not there for another task", () => {
+    writeGuardState(data, "current", open());
+    expect(find({ toolUseId: "toolu_1", taskId: OTHER })).toBeNull();
+  });
+  it("without an id, is the newest one of this process still waiting for its answer", () => {
+    writeGuardState(data, "done", state({ updated_at: "2026-01-02T03:04:59.000Z" }));
+    writeGuardState(data, "before", open({ updated_at: "2026-01-02T03:04:00.000Z" }));
+    writeGuardState(data, "current", open({ updated_at: "2026-01-02T03:04:30.000Z" }));
+    writeGuardState(data, "theirs", open({ host_pid: 11, updated_at: "2026-01-02T03:04:50.000Z" }));
+    expect(find({ envId: "before" })?.sessionId).toBe("current");
+    expect(find({ ppid: 999 })).toBeNull();
+    expect(find({ ppid: 999, envId: "before" })?.sessionId).toBe("before");
+  });
+  it("without an id, is not one from long ago", () => {
+    writeGuardState(data, "current", open());
+    expect(find({ now: now + 11 * 60_000 })).toBeNull();
+  });
+  it("is not in a file that cannot be read", () => {
+    raw("current", "{");
+    expect(find({ envId: "current" })).toBeNull();
+  });
+});
+
+describe("what the guard last wrote about a task in this window", () => {
+  const find = (o: { ppid?: number; envId?: string; taskId?: string } = {}) =>
+    findGuardSession(data, { taskId: o.taskId ?? TASK, ppid: o.ppid ?? 10, env: { CLAUDE_CODE_SESSION_ID: o.envId } });
+  it("is in the newest file of this process, whatever id the server was started with", () => {
+    expect(find()).toBeNull();
+    writeGuardState(data, "old", state({ waiting: true, updated_at: "2026-01-01T00:00:00.000Z" }));
+    expect(find()?.sessionId).toBe("old");
+    writeGuardState(data, "current", state({ updated_at: "2026-01-02T00:00:00.000Z" }));
+    expect(find({ envId: "old" })).toEqual({ sessionId: "current", state: state({ updated_at: "2026-01-02T00:00:00.000Z" }) });
+    expect(find({ taskId: OTHER })).toBeNull();
+  });
+  it("is never in another window's file", () => {
+    writeGuardState(data, "theirs", state({ waiting: true }));
+    expect(find({ ppid: 999 })).toBeNull();
+    expect(find({ ppid: 999, envId: "theirs" })?.sessionId).toBe("theirs");
+  });
+});
+
+describe("dropping a task's files", () => {
+  it("takes only other sessions of the same process and task", () => {
+    writeGuardState(data, "current", state());
+    writeGuardState(data, "old", state());
+    writeGuardState(data, "else", state({ task_id: OTHER }));
     writeGuardState(data, "theirs", state({ host_pid: 11 }));
-    expect(find({ envId: "mine" })).toEqual({ sessionId: "mine", state: state() });
+    dropOtherSessions(data, { taskId: TASK, keepSession: "current", hostPid: 10 });
+    expect(readdirSync(join(data, "guard")).sort()).toEqual(["current.json", "else.json", "theirs.json"]);
   });
-  it("falls back to the shared parent process after /clear changed the id", () => {
-    writeGuardState(data, "fresh", state());
-    writeGuardState(data, "theirs", state({ host_pid: 11 }));
-    expect(find({ envId: "before-clear", ppid: 10 })?.sessionId).toBe("fresh");
-  });
-  it("prefers the file that names the task", () => {
-    writeGuardState(data, "before", state({ task_id: OTHER }));
-    writeGuardState(data, "fresh", state());
-    expect(find({ envId: "before", taskId: TASK, ppid: 10 })?.sessionId).toBe("fresh");
-  });
-  it("does not take another window's file because it names the same task", () => {
-    writeGuardState(data, "theirs", state());
-    expect(find({ taskId: TASK })).toBeNull();
-  });
-  it("refuses to guess between two windows", () => {
-    writeGuardState(data, "a", state());
-    writeGuardState(data, "b", state({ host_pid: 11 }));
-    expect(find({ taskId: TASK })).toBeNull();
-    expect(find({})).toBeNull();
-  });
-  it("takes the newest when a process id was reused", () => {
-    writeGuardState(data, "dead", state({ updated_at: "2026-01-01T00:00:00.000Z" }));
-    writeGuardState(data, "live", state({ updated_at: "2026-01-02T00:00:00.000Z" }));
-    expect(find({ ppid: 10 })?.sessionId).toBe("live");
-  });
-  it("ignores unreadable files", () => {
-    raw("mine", "{");
-    expect(find({ envId: "mine", ppid: 10 })).toBeNull();
+  it("takes nothing when the process is not known", () => {
+    writeGuardState(data, "old", state({ host_pid: 0 }));
+    dropOtherSessions(data, { taskId: TASK, keepSession: "current", hostPid: 0 });
+    expect(readGuardState(data, "old").status).toBe("ok");
   });
 });

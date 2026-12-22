@@ -22,9 +22,9 @@ export interface GuardState {
   waiting: boolean;
   /** The Claude Code process, parent of both the hooks and the MCP server; 0 when not known. */
   host_pid: number;
-  /** While closing: the prompt whose turn was seen to stop, or "". The limits fall with the next prompt. */
+  /** While closing: the prompt whose turn was seen to stop, "?" when it had no id, or "". The limits fall with the next prompt. */
   ended_prompt: string;
-  /** The task_accept calls let through, whose results tell whether the text ever arrived. */
+  /** The task_accept calls let through and not answered yet. Their results tell whether the text ever arrived. */
   accept_calls: string[];
 }
 
@@ -34,7 +34,10 @@ export type GuardRead =
   | { status: "unreadable"; reason: "corrupt" | "version" | "io" };
 
 const SESSION_ID = /^[A-Za-z0-9-]{1,64}$/;
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_AGE_MS = 7 * DAY_MS;
+/** Conversations stay on the disk for weeks, and forgetting that one settled its question could limit it again. */
+const SETTLED_MAX_AGE_MS = 90 * DAY_MS;
 /** Longer than the hook timeout, so an older lock belongs to a process that was killed. */
 const LOCK_ABANDONED_MS = 10_000;
 const LOCK_WAIT_MS = 3_000;
@@ -162,23 +165,35 @@ export function listGuardStates(dataDir: string): { sessionId: string; state: Gu
   });
 }
 
-/** Task ids already settled for a session: accepted by it, inherited by it, or known not to be in its conversation. */
-export function readSeen(dataDir: string, sessionId: string): string[] {
+/** What is known about a session's conversation, kept beside its state and longer than it. */
+export interface GuardHistory {
+  /** Questions this session itself handed over or gave back. */
+  tasks: string[];
+  /** How Claude Code said the session began, or "" when it said nothing. */
+  start: string;
+  /** True when the conversation holds no open question that the state file does not show. */
+  checked: boolean;
+}
+
+export function readHistory(dataDir: string, sessionId: string): GuardHistory {
   try {
-    const value: unknown = JSON.parse(readFileSync(seenFile(dataDir, sessionId), "utf8"));
-    return isTextList(value) ? value : [];
+    const raw = JSON.parse(readFileSync(historyFile(dataDir, sessionId), "utf8")) as Partial<GuardHistory> | null;
+    return {
+      tasks: isTextList(raw?.tasks) ? raw.tasks : [],
+      start: typeof raw?.start === "string" ? raw.start : "",
+      checked: raw?.checked === true,
+    };
   } catch {
-    return [];
+    return { tasks: [], start: "", checked: false };
   }
 }
 
-export function addSeen(dataDir: string, sessionId: string, taskIds: readonly string[]): void {
-  const seen = readSeen(dataDir, sessionId);
-  const added = taskIds.filter((id) => !seen.includes(id));
-  if (added.length > 0) writeWhole(dataDir, seenFile(dataDir, sessionId), [...seen, ...added]);
+/** Call it inside updateGuardState, whose lock also covers this file. */
+export function updateHistory(dataDir: string, sessionId: string, change: Partial<GuardHistory>): void {
+  writeWhole(dataDir, historyFile(dataDir, sessionId), { ...readHistory(dataDir, sessionId), ...change });
 }
 
-function seenFile(dataDir: string, sessionId: string): string {
+function historyFile(dataDir: string, sessionId: string): string {
   return guardFile(dataDir, sessionId).replace(/json$/, "seen");
 }
 
@@ -193,6 +208,7 @@ export function cleanupGuardStates(dataDir: string, now: number = Date.now()): n
   } catch {
     return 0;
   }
+  const open = listGuardStates(dataDir).map(({ state }) => state.task_id);
   let removed = 0;
   for (const name of names) {
     const path = join(guardDir(dataDir), name);
@@ -202,7 +218,9 @@ export function cleanupGuardStates(dataDir: string, now: number = Date.now()): n
         const read = readGuardState(dataDir, sessionId);
         if (read.status !== "ok" || read.state.state !== "task") continue;
       }
-      if (now - statSync(path).mtimeMs <= MAX_AGE_MS) continue;
+      const settled = name.endsWith(".seen") ? readHistory(dataDir, name.slice(0, -5)).tasks : [];
+      if (settled.some((id) => open.includes(id))) continue;
+      if (now - statSync(path).mtimeMs <= (settled.length > 0 ? SETTLED_MAX_AGE_MS : MAX_AGE_MS)) continue;
       rmSync(path, { force: true });
       removed += 1;
     } catch {
@@ -212,27 +230,73 @@ export function cleanupGuardStates(dataDir: string, now: number = Date.now()): n
   return removed;
 }
 
+interface Lookup {
+  taskId: string;
+  env?: Record<string, string | undefined>;
+  ppid?: number;
+}
+
+export interface FoundSession {
+  sessionId: string;
+  state: GuardState;
+}
+
+/** A person may take a while at the permission prompt, which comes after the hook. */
+const ACCEPT_MAX_AGE_MS = 10 * 60 * 1000;
+
 /**
- * Finds the state file of the window an MCP server belongs to, or null when that is not certain.
+ * Finds the state the guard wrote for the task_accept call that the server is answering, or null when the guard
+ * did not see that call. Null means: report the permission mode as "unknown" and do not show a question's text.
  *
- * Claude Code gives a stdio server CLAUDE_CODE_SESSION_ID, but the server keeps the id it was started with:
- * after /clear, and sometimes after --continue, the hooks report another one. The hooks therefore also write
- * their parent process, which is the server's parent too. Null means: report the permission mode as "unknown"
- * and do not hand a question's text to the model.
+ * `toolUseId` is what Claude Code sends as _meta["claudecode/toolUseId"]. Without it, only a recent call of this
+ * process that still waits for its answer counts.
  */
-export function findGuardSession(
+export function findAcceptCall(
   dataDir: string,
-  options: { taskId?: string; env?: Record<string, string | undefined>; ppid?: number } = {},
-): { sessionId: string; state: GuardState } | null {
-  const env = options.env ?? process.env;
-  const ppid = options.ppid ?? process.ppid;
-  const found = listGuardStates(dataDir).filter(({ state }) => options.taskId === undefined || state.task_id === options.taskId);
-  const own = found.find((entry) => entry.sessionId === env["CLAUDE_CODE_SESSION_ID"]);
-  if (own) return own;
+  options: Lookup & { toolUseId?: string | undefined; now?: number },
+): FoundSession | null {
+  const { toolUseId, now = Date.now() } = options;
+  const calls = listGuardStates(dataDir).filter(
+    ({ state }) => state.task_id === options.taskId && state.state !== "closing" && state.accept_calls.length > 0,
+  );
+  if (toolUseId !== undefined) {
+    return calls.find(({ state }) => toolUseId !== "" && state.accept_calls.includes(toolUseId)) ?? null;
+  }
+  return ofThisProcess(calls.filter(({ state }) => now - Date.parse(state.updated_at) <= ACCEPT_MAX_AGE_MS), options);
+}
+
+/**
+ * Finds what the guard last wrote about a task in the window an MCP server belongs to. It may be left over from
+ * before /clear, so it is no evidence that the guard saw a task_accept call: use findAcceptCall for that.
+ */
+export function findGuardSession(dataDir: string, options: Lookup): FoundSession | null {
+  return ofThisProcess(listGuardStates(dataDir).filter(({ state }) => state.task_id === options.taskId), options);
+}
+
+/**
+ * Claude Code gives a stdio server CLAUDE_CODE_SESSION_ID, but the server keeps the id it was started with: after
+ * /clear the hooks report another one. The hooks therefore also write their parent process, which is the server's
+ * parent too. The id counts only when no file names that process.
+ */
+function ofThisProcess(found: FoundSession[], { env = process.env, ppid = process.ppid }: Lookup): FoundSession | null {
   const siblings = found
     .filter((entry) => entry.state.host_pid === ppid)
-    .sort((a, b) => (a.state.updated_at < b.state.updated_at ? 1 : -1));
-  return siblings[0] ?? null;
+    .sort((a, b) => Date.parse(b.state.updated_at) - Date.parse(a.state.updated_at));
+  return siblings[0] ?? found.find((entry) => entry.sessionId === env["CLAUDE_CODE_SESSION_ID"]) ?? null;
+}
+
+/**
+ * Deletes what other sessions of the same Claude Code process, as before /clear, still say about a task that is over.
+ * `keepSession` must be the session id a hook reported: deleting the current file would free the window in mid turn.
+ */
+export function dropOtherSessions(dataDir: string, options: { taskId: string; keepSession: string; hostPid: number }): void {
+  const { taskId, keepSession, hostPid } = options;
+  if (hostPid <= 0) return;
+  const matches = (state: GuardState) => state.task_id === taskId && state.host_pid === hostPid;
+  for (const { sessionId, state } of listGuardStates(dataDir)) {
+    if (sessionId === keepSession || !matches(state)) continue;
+    updateGuardState(dataDir, sessionId, (read) => (read.status === "ok" && matches(read.state) ? null : undefined));
+  }
 }
 
 function isTextList(value: unknown): value is string[] {

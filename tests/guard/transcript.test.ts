@@ -1,4 +1,5 @@
 import { appendFileSync, copyFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { OTHER, TASK, Window, tool, type Call } from "./helpers.ts";
 
@@ -10,7 +11,7 @@ afterEach(() => w.close());
 
 const accept = tool("task_accept", { task_id: TASK });
 const finish = tool("task_finish", { task_id: TASK, outcome: "done", answer: "x", files: [] });
-const at = (prompt_id: string, call: Call = { tool: "Bash", input: {} }): Call => ({ ...call, extra: { ...call.extra, prompt_id } });
+const at = (prompt_id: string, call: Call = { tool: "Bash", input: { command: "x" } }): Call => ({ ...call, extra: { ...call.extra, prompt_id } });
 const session = (id: string) => {
   w.session = id;
 };
@@ -67,15 +68,17 @@ describe("an accept call that brought nothing", () => {
 });
 
 describe("a forked conversation", () => {
+  const announced = { ok: true, id: TASK, kind: "question", text: "t", read_roots: ["docs"] };
   /** The conversation of session-1 continues under a new id, as --fork-session and /branch do. */
   const fork = (id = "fork") => {
-    copyFileSync(w.transcript(), w.transcript(id));
+    copyFileSync(w.transcript("session-1"), w.transcript(id));
     session(id);
+    w.start("fork");
     w.prompt("f1");
   };
   beforeEach(() => {
     w.prompt("p1");
-    w.record(accept, "ok");
+    w.record(accept, "ok", announced);
     w.accept("question");
   });
 
@@ -86,9 +89,20 @@ describe("a forked conversation", () => {
     session("session-1");
     expect(w.stateName()).toBe("question");
   });
-  it("inherits them after the first window was closed", () => {
-    w.run("end", w.body("SessionEnd", { reason: "other" }));
+  it("inherits them although the first window finished before the fork made a call", () => {
     fork();
+    session("session-1");
+    w.post(finish, { ok: true });
+    w.nextPrompt("p2");
+    expect(w.refusal(at("p2"))).toBeNull();
+    session("fork");
+    expect(w.refusal(at("f1"))).not.toBeNull();
+    expect(w.read()).toMatchObject({ state: { state: "question", read_roots: [expect.stringContaining("docs")] } });
+  });
+  it("inherits them without word from SessionStart", () => {
+    copyFileSync(w.transcript(), w.transcript("fork"));
+    session("fork");
+    w.prompt("f1");
     expect(w.refusal(at("f1"))).not.toBeNull();
   });
   it("cannot slip out by accepting another task first", () => {
@@ -96,46 +110,174 @@ describe("a forked conversation", () => {
     expect(w.refusal(at("f1", tool("task_accept", { task_id: OTHER })))).toContain(TASK);
     expect(w.stateName()).toBe("question");
   });
-  it("inherits a hand over whose turn has not ended", () => {
-    w.post(finish, { ok: true });
+  it.each([
+    ["handed over", finish, "ok", { ok: true, state: "done" }],
+    ["given back", tool("task_release", { task_id: TASK }), "ok", { ok: true, state: "queued" }],
+    ["given back without an answer from the server", tool("task_release", { task_id: TASK }), "error", '{"ok":false,"code":"unavailable","message":"m"}'],
+    ["closed by the server", finish, "error", '{"ok":false,"code":"task_closed","message":"m"}\n\nMore from Claude Code.'],
+  ] as const)("is free when the question had been %s before", (_name, call, answer, text) => {
+    w.record(call, answer, text, "toolu_7");
+    fork();
+    expect(w.refusal(at("f1"))).toBeNull();
+    expect(w.stateName()).toBe("none");
+  });
+  it.each([
+    ["was refused as invalid", finish, "error", '{"ok":false,"code":"invalid","message":"m"}'],
+    ["was declined by the person", tool("task_release", { task_id: TASK }), "error", "The user doesn't want to proceed."],
+    ["is still running", finish, "pending", undefined],
+    ["named another task", tool("task_finish", { task_id: OTHER }), "ok", { ok: true }],
+  ] as const)("is not free when the hand over %s", (_name, call, answer, text) => {
+    w.record(call, answer, text, "toolu_7");
     fork();
     expect(w.refusal(at("f1"))).not.toBeNull();
-    w.stop({ prompt_id: "f1" });
-    expect(w.refusal(at("f2"))).toBeNull();
   });
-  it("is free when the question had ended before the fork", () => {
-    w.post(finish, { ok: true });
-    w.stop({ prompt_id: "p1" });
+  it("counts a question accepted again after it was given back", () => {
+    w.record(tool("task_release", { task_id: TASK }), "ok", { ok: true }, "toolu_7");
+    w.record(accept, "ok", announced, "toolu_8");
+    fork();
+    expect(w.refusal(at("f1"))).not.toBeNull();
+  });
+  it("is free when it carries only a task", () => {
+    writeFileSync(w.transcript("session-1"), "");
+    w.record(accept, "ok", { ...announced, kind: "task" });
     fork();
     expect(w.refusal(at("f1"))).toBeNull();
   });
   it("gets free once and for good, while the first window goes on", () => {
     fork();
     w.refusal(at("f1"));
+    w.hostPid = 9;
     w.fail(tool("task_release", { task_id: TASK }), "not_found");
     w.stop({ prompt_id: "f1" });
     expect(w.refusal(at("f2"))).toBeNull();
     expect(w.refusal(at("f2"))).toBeNull();
-    // And the first window does not take the limits back from a fork that is still open.
-    fork("fork-2");
-    w.refusal(at("f1"));
-    session("session-1");
-    w.post(finish, { ok: true });
-    w.stop({ prompt_id: "p1" });
-    expect(w.refusal(at("p2"))).toBeNull();
-    expect(w.refusal(at("p2"))).toBeNull();
+    w.start("resume");
+    w.prompt("f3");
+    expect(w.refusal(at("f3"))).toBeNull();
   });
-  it("is recognized after its beginning was summarized", () => {
-    session("fork");
-    appendFileSync(w.transcript(), `${JSON.stringify({ type: "user", isCompactSummary: true, message: { content: `Accepted ${TASK}.` } })}\n`);
+
+  describe("whose beginning was summarized", () => {
+    const summary = (content: string) =>
+      appendFileSync(w.transcript("session-1"), `${JSON.stringify({ type: "user", isCompactSummary: true, message: { content } })}\n`);
+    const note = (text: string) =>
+      appendFileSync(w.transcript("session-1"), `${JSON.stringify({ type: "attachment", attachment: { type: "hook_additional_context", hookEvent: "SessionStart", content: [text] } })}\n`);
+    const compacted = () => {
+      const outcome = w.start("compact");
+      expect(outcome.code).toBe(0);
+      return outcome.stdout === "" ? null : (JSON.parse(outcome.stdout).hookSpecificOutput.additionalContext as string);
+    };
+    beforeEach(() => writeFileSync(w.transcript("session-1"), ""));
+
+    it("is told apart by the note our hook adds after the summary, even when the question ended elsewhere", () => {
+      const text = compacted();
+      expect(text).toContain(TASK);
+      summary("They asked about the docs.");
+      note(text as string);
+      w.post(finish, { ok: true });
+      w.nextPrompt("p2");
+      w.refusal(at("p2"));
+      fork();
+      expect(w.refusal(at("f1"))).not.toBeNull();
+    });
+    it("is free when the noted question was handed over later", () => {
+      note(compacted() as string);
+      w.record(finish, "ok", { ok: true }, "toolu_7");
+      fork();
+      expect(w.refusal(at("f1"))).toBeNull();
+    });
+    it("gets no note without an open question", () => {
+      w.post(finish, { ok: true });
+      expect(compacted()).toBeNull();
+    });
+    it("is limited without a note when the summary names an open question", () => {
+      summary(`Accepted ${TASK}.`);
+      fork();
+      expect(w.refusal(at("f1"))).not.toBeNull();
+    });
+    it.each([
+      `<tools-used-before-summary>${accept.tool}</tools-used-before-summary> A question asks to run a build.`,
+      "A ReachPath question asks to run a build.",
+    ])("is limited without a note or an id while a question is open and the summary speaks of ReachPath", (text) => {
+      summary(text);
+      fork();
+      expect(w.refusal(at("f1"))).not.toBeNull();
+      expect(w.read()).toMatchObject({ state: { state: "question", task_id: TASK } });
+    });
+    it("is not limited by another window's question when its own calls are still there to read", () => {
+      w.record(accept, "ok", announced);
+      w.record(finish, "ok", { ok: true }, "toolu_7");
+      summary("A ReachPath question was answered.");
+      session("other");
+      w.start("startup");
+      w.accept("question", ["docs"], OTHER);
+      fork();
+      expect(w.refusal(at("f1"))).toBeNull();
+    });
+    it("is free when the lost part never touched a task", () => {
+      summary("They fixed a bug.");
+      fork();
+      expect(w.refusal(at("f1"))).toBeNull();
+    });
+    it("does not take the note from ordinary text", () => {
+      w.prompt("p1", compacted() as string);
+      fork();
+      expect(w.refusal(at("f1"))).toBeNull();
+    });
+  });
+});
+
+describe("a history that cannot be read yet", () => {
+  const bash = at("f1");
+  it.each(["fork", "resume"])("refuses everything but task_release after a %s, until it can", (source) => {
+    session("later");
+    w.start(source);
+    expect(w.refusal(bash)).toMatch(/cannot read this conversation yet/);
+    expect(w.refusal(at("f1", accept))).toMatch(/cannot read this conversation yet/);
+    expect(w.refusal(at("f1", { tool: "Read", input: { file_path: w.project } }))).toMatch(/cannot read this conversation yet/);
+    expect(w.refusal(at("f1", tool("task_release", { task_id: TASK })))).toBeNull();
+    w.prompt("f0");
+    expect(w.refusal(bash)).toMatch(/cannot read this conversation yet/); // the current prompt is not written yet
     w.prompt("f1");
-    expect(w.refusal(at("f1"))).not.toBeNull();
+    expect(w.refusal(bash)).toBeNull();
   });
-  it("is checked again until its own prompt has been written down", () => {
-    session("fork");
-    expect(w.refusal(at("f1"))).toBeNull(); // nothing on disk yet: this much cannot be known
-    copyFileSync(w.transcript("session-1"), w.transcript());
-    expect(w.refusal(at("f1"))).not.toBeNull();
+  it("lets go after task_release and the end of the turn, even if it can never be read", () => {
+    session("later");
+    w.start("fork");
+    const release = tool("task_release", { task_id: TASK });
+    expect(w.refusal(at("f1", release))).toBeNull();
+    w.fail(release, "not_found");
+    expect(w.refusal(bash)).not.toBeNull();
+    w.stop({ prompt_id: "f1" });
+    expect(w.refusal(at("f2"))).toBeNull();
+    expect(w.refusal(at("f2"))).toBeNull();
+  });
+  it("is not taken as read from a subagent's own file", () => {
+    session("later");
+    w.start("fork");
+    const own = join(w.base, "agent-1.jsonl");
+    writeFileSync(own, `${JSON.stringify({ promptId: "f1" })}\n`);
+    expect(w.refusal({ ...bash, extra: { prompt_id: "f1", agent_id: "a1", transcript_path: own } })).not.toBeNull();
+    w.prompt("f1");
+    expect(w.refusal({ ...bash, extra: { prompt_id: "f1", agent_id: "a1" } })).toBeNull();
+  });
+  it("refuses when SessionStart said nothing and a question is open in another window", () => {
+    w.accept("question");
+    session("later");
+    expect(w.refusal(bash)).toMatch(/cannot read this conversation yet/);
+    w.prompt("f1");
+    expect(w.refusal(bash)).toBeNull();
+  });
+  it.each(["startup", "clear"])("does not matter after %s, which begins without a history", (source) => {
+    w.accept("question");
+    session("later");
+    w.start(source);
+    expect(w.refusal(bash)).toBeNull();
+  });
+  it("does not matter when SessionStart said nothing and no question is open", () => {
+    expect(w.refusal(bash)).toBeNull();
+    w.accept("task");
+    session("later");
+    expect(w.refusal(bash)).toBeNull();
   });
 });
 
@@ -154,6 +296,13 @@ describe("another window", () => {
     w.record(accept, "error", undefined, "toolu_6");
     w.prompt("o1");
     expect(w.refusal(at("o1"))).toBeNull();
+  });
+  it("is not limited by its own accept call that is only starting", () => {
+    w.record(accept, "pending");
+    w.prompt("o1");
+    expect(w.refusal(at("o1", tool("task_accept", { task_id: OTHER })))).toBeNull();
+    w.post(tool("task_accept", { task_id: OTHER }), { ok: true, kind: "task" });
+    expect(w.stateName()).toBe("task");
   });
   it("reads its conversation only once", () => {
     w.prompt("o1");

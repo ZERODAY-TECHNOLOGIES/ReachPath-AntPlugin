@@ -198,7 +198,8 @@ describe.each([
   it("recovers through task_release at the end of the turn", () => {
     w.post(tool("task_release", { task_id: TASK }), { ok: true, state: "queued" });
     expect(w.stateName()).toBe("closing");
-    w.stop();
+    w.nextPrompt();
+    expect(w.refusal({ tool: "Bash" })).toBeNull();
     expect(w.stateName()).toBe("none");
   });
   it("is not touched by the other events, not even the end of the session", () => {

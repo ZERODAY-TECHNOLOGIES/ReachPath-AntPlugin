@@ -1,6 +1,7 @@
 import { existsSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readGuardState } from "../../src/guard-state.ts";
 import { OTHER, TASK, Window, tool, type Call } from "./helpers.ts";
 
 let w: Window;
@@ -111,9 +112,9 @@ describe("handing over", () => {
     w.post(call, { ok: true, state: "done" });
     expect(w.stateName()).toBe("closing");
     expect(w.refusal(bash)).not.toBeNull();
-    w.stop();
-    expect(w.stateName()).toBe("none");
+    w.nextPrompt();
     expect(w.refusal(bash)).toBeNull();
+    expect(w.stateName()).toBe("none");
   });
   it.each([finish, release])("ends a task at once", (call) => {
     w.accept("task");
@@ -223,6 +224,23 @@ describe("a turn that goes on after Stop", () => {
   it.each([undefined, 5, ""])("stays limited when the prompt is %j", (prompt_id) => {
     expect(w.refusal({ ...bash, extra: { prompt_id } })).not.toBeNull();
   });
+  it("stays limited for one more prompt when Stop does not name the prompt", () => {
+    w.put({ state: "closing" });
+    w.stop({ prompt_id: undefined });
+    expect(w.refusal({ ...bash, extra: { prompt_id: undefined } })).not.toBeNull();
+    expect(w.refusal(at("p1", bash))).not.toBeNull(); // may be the same turn
+    expect(w.refusal(at("p1", bash))).not.toBeNull();
+    expect(w.refusal(at("p2", bash))).toBeNull();
+  });
+  it("is freed by the end of a later turn when prompts never have an id", () => {
+    w.put({ state: "closing" });
+    const none = { prompt_id: undefined };
+    w.stop(none);
+    w.stop({ ...none, stop_hook_active: true }); // another Stop hook sent the model back to work
+    expect(w.refusal({ ...bash, extra: none })).not.toBeNull();
+    w.stop(none);
+    expect(w.refusal({ ...bash, extra: none })).toBeNull();
+  });
   it("a new prompt alone does not end a turn that was never seen to stop", () => {
     w.put({ state: "closing" });
     expect(w.refusal(at("p2", bash))).not.toBeNull();
@@ -231,10 +249,68 @@ describe("a turn that goes on after Stop", () => {
   });
 });
 
+describe("two calls for the same task", () => {
+  const second: Call = { ...accept, extra: { tool_use_id: "toolu_2" } };
+  beforeEach(() => {
+    w.refusal(accept);
+    w.refusal(second);
+  });
+  it("stays limited when one fails while the other is on its way", () => {
+    w.fail(accept, "unavailable");
+    expect(w.read()).toMatchObject({ state: { state: "accepting", accept_calls: ["toolu_2"] } });
+    w.fail(second, "unavailable");
+    expect(w.stateName()).toBe("none");
+  });
+  it("remembers the one still on its way after the other succeeded", () => {
+    w.post(accept, { ok: true, kind: "question", read_roots: ["docs"] });
+    expect(w.read()).toMatchObject({ state: { state: "question", accept_calls: ["toolu_2"] } });
+    w.fail(second, "unavailable");
+    expect(w.read()).toMatchObject({ state: { state: "question", accept_calls: [] } });
+  });
+});
+
+describe("the same task under an older session id of this process, as after /clear", () => {
+  const old = () => readGuardState(w.data, "session-1").status;
+  beforeEach(() => {
+    w.accept("question");
+    w.run("end", w.body("SessionEnd", { reason: "clear" }));
+    w.session = "session-2";
+    w.start("clear");
+  });
+  it("starts free, since the text is gone", () => expect(w.refusal(bash)).toBeNull());
+  it.each([finish, release])("is dropped with the task", (call) => {
+    w.refusal(call);
+    w.post(call, { ok: true });
+    expect(old()).toBe("none");
+  });
+  it("is dropped when the server says the task is over", () => {
+    w.fail(finish, "task_closed");
+    expect(old()).toBe("none");
+  });
+  it("stays when the call failed, names another task, or comes from another process", () => {
+    w.fail(finish, "invalid");
+    w.post(tool("task_release", { task_id: OTHER }), { ok: true });
+    w.hostPid = 7;
+    w.post(release, { ok: true });
+    expect(old()).toBe("ok");
+  });
+  it.each(["task_answers", "task_ask", "task_progress"])("brings its limits back when the window goes on with it (%s)", (name) => {
+    expect(w.refusal(tool(name, { task_id: TASK }))).toBeNull();
+    expect(w.stateName()).toBe("question");
+    expect(w.refusal(bash)).not.toBeNull();
+  });
+});
+
 describe("what the server reads", () => {
   it("the permission mode at the moment of accepting", () => {
     w.refusal({ ...accept, extra: { permission_mode: "bypassPermissions" } });
     expect(w.read()).toMatchObject({ state: { permission_mode: "bypassPermissions" } });
+  });
+  it("the permission mode of the window's latest call, not of a subagent's", () => {
+    w.accept("task");
+    w.refusal({ ...bash, extra: { permission_mode: "acceptEdits" } });
+    w.refusal({ ...bash, extra: { permission_mode: "bypassPermissions", agent_id: "a1" } });
+    expect(w.read()).toMatchObject({ state: { permission_mode: "acceptEdits" } });
   });
   it.each([undefined, 5, "", "x\ny"])("unknown when it is %j", (permission_mode) => {
     w.refusal({ ...accept, extra: { permission_mode } });

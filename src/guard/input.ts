@@ -65,6 +65,21 @@ function ownTool(name: string, raw: Record<string, unknown>): string | null {
   return short;
 }
 
+/** A subagent or teammate acts inside the window's session, but not as the window itself. */
+export function isSubagent(raw: Record<string, unknown>): boolean {
+  return typeof raw["agent_id"] === "string" && raw["agent_id"] !== "";
+}
+
+/** Answers after which the server no longer counts the task as this window's. */
+const GONE = new Set([
+  "task_closed", "task_expired", "task_taken", "not_found", "access_revoked", "key_invalid", "session_not_connected", "client_too_old",
+]);
+
+/** Whether a failed call still ended the task. Taking the window back must work even when ReachPath does not answer. */
+export function endsTask(own: string | null, code: unknown): boolean {
+  return own === "task_release" || (own === "task_finish" && typeof code === "string" && GONE.has(code));
+}
+
 /** The JSON object one of our tools answered with, or null. */
 export function parseToolResult(response: unknown): Record<string, unknown> | null {
   let content = response;
@@ -74,8 +89,13 @@ export function parseToolResult(response: unknown): Record<string, unknown> | nu
     content = isRecord(only) && only["type"] === "text" ? only["text"] : null;
   }
   if (typeof content !== "string") return null;
+  // Claude Code may add its own lines after ours, for example a reminder of the input schema.
+  return parseRecord(content) ?? parseRecord(content.split("\n", 1)[0] ?? "");
+}
+
+function parseRecord(text: string): Record<string, unknown> | null {
   try {
-    const value: unknown = JSON.parse(content);
+    const value: unknown = JSON.parse(text);
     return isRecord(value) ? value : null;
   } catch {
     return null;
