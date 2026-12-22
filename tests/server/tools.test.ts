@@ -18,7 +18,8 @@ let dir: string;
 let project: string;
 let data: string;
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "rp tools ")));
+  // As the server does: on Windows only the native call turns a short name (RUNNER~1) into the real one.
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), "rp tools ")));
   project = join(dir, "Demo");
   data = join(dir, "data");
   mkdirSync(join(project, "docs"), { recursive: true });
