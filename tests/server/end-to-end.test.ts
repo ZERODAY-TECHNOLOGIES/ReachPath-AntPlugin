@@ -345,7 +345,8 @@ describe("the whole path", () => {
     }
     expect(mock.control.getSession(window.sessionId).permissionMode).toBe("acceptEdits");
     expect(window.stderr()).not.toContain("heartbeat_failed");
-  });
+    // Its ten heartbeats alone take about 3 of the usual 5 seconds.
+  }, 20_000);
 
   it("lets a direct task start in an idle window only while its permission mode is known and safe", async () => {
     const window = await connected(SESSION, 0.01);
