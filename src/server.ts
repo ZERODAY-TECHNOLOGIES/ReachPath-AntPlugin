@@ -76,7 +76,7 @@ const tools = createTools({
   env: process.env,
   platform: process.platform,
   supported: () => isSupported(claudeCode()),
-  onHandedOver: (id, how) => void again.handedOver(id, how),
+  onHandedOver: (...args) => void again.handedOver(...args),
   log,
 });
 

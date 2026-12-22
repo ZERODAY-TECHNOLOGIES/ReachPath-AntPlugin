@@ -33,12 +33,12 @@ function setup(over: { waiting?: () => Promise<Array<{ id: string }>>; timeScale
   return { again, seen, notes, wait: (...ids: string[]) => (list = ids.map(waitingTask)) };
 }
 
-describe("announcing again after a question", () => {
+describe("announcing again after a task", () => {
   it("waits until the turn has ended, then announces every waiting task once", async () => {
     const { again, seen, notes, wait } = setup();
     wait(b, c);
     notes.set(a, { ended_prompt: "" });
-    const done = again.handedOver(a, "finish");
+    const done = again.handedOver(a, "finish", "question");
     await delay(60);
     expect(seen).toMatchObject({ notices: [], lists: 0 });
     notes.set(a, { ended_prompt: "p1" });
@@ -52,7 +52,7 @@ describe("announcing again after a question", () => {
     const { again, seen, notes, wait } = setup();
     wait(b);
     notes.set(a, { ended_prompt: "" });
-    const done = again.handedOver(a, "finish");
+    const done = again.handedOver(a, "finish", "question");
     await delay(30);
     notes.delete(a);
     await done;
@@ -63,17 +63,33 @@ describe("announcing again after a question", () => {
     const { again, seen, notes, wait } = setup({ timeScale: 0.0005 });
     wait(b);
     if (reason !== "there is no note") notes.set(a, { ended_prompt: "" });
-    await again.handedOver(a, "finish");
+    await again.handedOver(a, "finish", "question");
     const { reads } = seen;
     expect(reads).toBeGreaterThan(5);
     await delay(50);
     expect(seen).toEqual({ notices: [], lists: 0, reads });
   });
 
+  it.each([true, false])("after an action, waits only until the guard lets go of it (it has a note: %s)", async (hasNote) => {
+    const { again, seen, notes, wait } = setup();
+    wait(b);
+    if (hasNote) notes.set(a, { ended_prompt: "" });
+    const done = again.handedOver(a, "finish", "task");
+    if (hasNote) {
+      await delay(60);
+      expect(seen.notices).toEqual([]);
+      notes.delete(a);
+    }
+    await done;
+    expect(seen.notices).toEqual([b]);
+    await again.handedOver(a, "finish", "task");
+    expect(seen).toMatchObject({ notices: [b], lists: 1 });
+  });
+
   it("stops when the window closes, also while the list is on its way", async () => {
     const first = setup();
     first.notes.set(a, { ended_prompt: "" });
-    const waiting = first.again.handedOver(a, "finish");
+    const waiting = first.again.handedOver(a, "finish", "question");
     stop.abort();
     await waiting;
     expect(first.seen).toMatchObject({ notices: [], lists: 0 });
@@ -85,7 +101,7 @@ describe("announcing again after a question", () => {
       },
     });
     second.notes.set(a, { ended_prompt: "p1" });
-    await second.again.handedOver(a, "finish");
+    await second.again.handedOver(a, "finish", "question");
     expect(second.seen).toMatchObject({ notices: [], lists: 1 });
   });
 
@@ -93,13 +109,13 @@ describe("announcing again after a question", () => {
     const { again, seen, notes, wait } = setup();
     for (const id of [a, b, c]) notes.set(id, { ended_prompt: "p1" });
     wait(a, b, d);
-    await again.handedOver(a, "release");
+    await again.handedOver(a, "release", "question");
     expect(seen.notices).toEqual([b, d]);
-    await again.handedOver(b, "release");
+    await again.handedOver(b, "release", "question");
     expect(seen.notices).toEqual([b, d, d]);
-    for (let i = 0; i < 3; i++) for (const id of [a, b]) await again.handedOver(id, "release");
+    for (let i = 0; i < 3; i++) for (const id of [a, b]) await again.handedOver(id, "release", "question");
     expect(seen).toMatchObject({ notices: [b, d, d], lists: 2 });
-    await again.handedOver(c, "finish");
+    await again.handedOver(c, "finish", "question");
     expect(seen.notices).toEqual([b, d, d, d]);
   });
 
@@ -108,7 +124,7 @@ describe("announcing again after a question", () => {
     wait(c);
     notes.set(a, { ended_prompt: "" });
     notes.set(b, { ended_prompt: "" });
-    const both = [again.handedOver(a, "finish"), again.handedOver(b, "finish")];
+    const both = [again.handedOver(a, "finish", "question"), again.handedOver(b, "finish", "question")];
     for (const id of [a, b]) notes.set(id, { ended_prompt: "p1" });
     await Promise.all(both);
     expect(seen).toMatchObject({ notices: [c], lists: 1 });
@@ -117,7 +133,7 @@ describe("announcing again after a question", () => {
   it("survives a list that cannot be read", async () => {
     const { again, seen, notes } = setup({ waiting: () => Promise.reject(new Error("x")) });
     notes.set(a, { ended_prompt: "p1" });
-    await again.handedOver(a, "finish");
+    await again.handedOver(a, "finish", "question");
     expect(seen.notices).toEqual([]);
   });
 });

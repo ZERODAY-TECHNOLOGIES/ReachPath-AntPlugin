@@ -275,6 +275,24 @@ describe("the whole path", () => {
     expect(window.guard("pre", "task_accept", { task_id: second }, { prompt_id: "p2" }).stdout).toBe("");
   });
 
+  it("announces again after an action too, also what was refused because this project was busy", async () => {
+    const first = await connected("window-1");
+    const second = await connect("window-2");
+    const ask = () => mock.control.createTask({ sessionId: first.sessionId, requestedBy: owner.id, kind: "task" }).id;
+    const about = (window: typeof second, id: string) => window.notices.filter((n) => n.meta.task_id === id).length;
+    const running = ask();
+    await first.use("task_accept", { task_id: running });
+    const waiting = ask();
+    await until(() => about(first, waiting) === 1 && about(second, waiting) === 1, "the first notices");
+    expect(await second.use("task_accept", { task_id: waiting })).toMatchObject({ code: "window_busy" });
+    await first.use("task_finish", { task_id: running, outcome: "done", answer: "Yes." });
+    await until(() => about(first, waiting) === 2, "the second notice");
+    // The turn may still be running, but nothing limits it any more.
+    expect(await first.use("task_accept", { task_id: waiting })).toMatchObject({ ok: true });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect([about(first, waiting), about(second, waiting)]).toEqual([2, 1]);
+  });
+
   it("gives one task to one of two windows on the same project", async () => {
     const first = await connected("window-1");
     const second = await connect("window-2");

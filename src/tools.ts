@@ -53,7 +53,7 @@ export type ToolsOptions = {
   platform: NodeJS.Platform;
   /** Whether this Claude Code can protect questions. Known only after initialization. */
   supported: () => boolean;
-  /** A question left this window, and the turn still has its limits. */
+  /** A task left this window. After a question the turn still has its limits. */
   onHandedOver: (...args: Parameters<HandedOver>) => void;
   log: Log;
   ownerWaitMs?: number;
@@ -99,11 +99,11 @@ export function createTools(options: ToolsOptions) {
     if (active?.id === id) active = null;
   };
 
-  /** Whether a task that ends is a question. After a cancellation only the guard still knows it. */
-  const isQuestion = (id: string) => {
-    if (active?.id === id) return active.kind === "question";
+  /** The kind of a task this window works on. After a cancellation only the guard still knows it. */
+  const kindOf = (id: string) => {
+    if (active?.id === id) return active.kind;
     const state = guardNote(id)?.state.state;
-    return state !== undefined && state !== "task";
+    return state === undefined ? null : state === "task" ? "task" : "question";
   };
 
   /** Whether the guard limits this window to a question. A text from the person who asked may be shown only then. */
@@ -314,7 +314,7 @@ export function createTools(options: ToolsOptions) {
       {},
       async (input, { signal }) => {
         const id = input.task_id;
-        const question = isQuestion(id);
+        const kind = kindOf(id);
         const file_ids: string[] = [];
         if (input.files.length) {
           if (active?.id !== id)
@@ -331,7 +331,7 @@ export function createTools(options: ToolsOptions) {
           }
         }
         const over = () => {
-          if (question && active?.id !== id) options.onHandedOver(id, "finish");
+          if (kind && active?.id !== id) options.onHandedOver(id, "finish", kind);
         };
         const { state } = await about(
           id,
@@ -430,9 +430,9 @@ export function createTools(options: ToolsOptions) {
 
   /** The owner takes the window back even when ReachPath does not answer: without heartbeats the task ends there too. */
   function giveBack(id: string) {
-    const question = isQuestion(id);
+    const kind = kindOf(id);
     forget(id);
-    if (question) options.onHandedOver(id, "release");
+    if (kind) options.onHandedOver(id, "release", kind);
   }
 
   /** Nobody waits longer than this for the way out: to learn which task is in progress, and to give it back. */

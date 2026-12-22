@@ -470,21 +470,29 @@ describe("taking the window back", () => {
   });
 
   it.each([
-    ["question", "task_finish", 1],
-    ["question", "task_release", 1],
-    ["task", "task_finish", 0],
-    ["task", "task_release", 0],
-  ])("says that a %s left the window with %s", async (kind, how, times) => {
+    ["question", "task_finish"],
+    ["question", "task_release"],
+    ["task", "task_finish"],
+    ["task", "task_release"],
+  ])("says that a %s left the window with %s, also after it was cancelled", async (kind, how) => {
     guard("accepting");
     const left: unknown[] = [];
-    const { call } = setup(
+    const { call, tools } = setup(
       { [t("accept")]: accepted({ kind }), [t("finish")]: new ApiError("task_closed", "x"), [t("release")]: { state: "queued" } },
       { onHandedOver: (...args) => left.push(args) },
     );
     await call("task_accept", { task_id: task });
     guard(kind as "question");
-    await call(how, how === "task_finish" ? { task_id: task, outcome: "done", answer: "x" } : { task_id: task });
-    expect(left).toEqual(times ? [[task, how.slice(5)]] : []);
+    const args = how === "task_finish" ? { task_id: task, outcome: "done", answer: "x" } : { task_id: task };
+    await call(how, args);
+    expect(left).toEqual([[task, how.slice(5), kind]]);
+    await call("task_accept", { task_id: task }, "toolu_1");
+    tools.cancelled(task);
+    await call(how, args);
+    expect(left).toHaveLength(2);
+    rmSync(join(data, "guard"), { recursive: true });
+    await call(how, { ...args, task_id: other });
+    expect(left).toHaveLength(2);
   });
 
   it("keeps the task when only the progress was refused", async () => {
