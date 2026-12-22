@@ -83,8 +83,12 @@ export async function start(options: StartOptions) {
     /** Everything the model or the log could show. */
     visible: () => stderr + JSON.stringify(notices) + texts.join("\n"),
     stderr: () => stderr,
-    async call(name: string, args: Record<string, unknown> = {}): Promise<any> {
-      const result = (await client.callTool({ name, arguments: args })) as {
+    async call(name: string, args: Record<string, unknown> = {}, toolUseId?: string): Promise<any> {
+      const result = (await client.callTool({
+        name,
+        arguments: args,
+        ...(toolUseId === undefined ? {} : { _meta: { "claudecode/toolUseId": toolUseId } }),
+      })) as {
         content: Array<{ type: string; text: string }>;
         isError?: boolean;
       };

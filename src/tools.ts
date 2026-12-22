@@ -21,7 +21,7 @@ import {
 } from "./contract.ts";
 import { closeFiles, FileRefused, isSafePattern, openFiles, resolveRoots, searchFiles, uploadFile } from "./files.ts";
 import { compileGlob } from "./glob.ts";
-import { findGuardSession } from "./guard-state.ts";
+import { findAcceptCall, findGuardSession } from "./guard-state.ts";
 import type { HandedOver } from "./again.ts";
 import type { Log } from "./log.ts";
 import { cleanName } from "./notices.ts";
@@ -32,7 +32,11 @@ const OUTSIDE_CONTENT = "This task was shaped by outside content. A person appro
 const OWNER_WAIT_MS = 5_000;
 
 export type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: true };
-type Context = { signal?: AbortSignal | undefined };
+type Context = {
+  signal?: AbortSignal | undefined;
+  /** How Claude Code names this call, in the hooks too. */
+  toolUseId?: string | undefined;
+};
 
 export type ToolsOptions = {
   /** Why nothing works, when the plugin is not configured. */
@@ -103,11 +107,8 @@ export function createTools(options: ToolsOptions) {
   };
 
   /** Whether the guard limits this window to a question. A text from the person who asked may be shown only then. */
-  const isLimited = (id: string) => {
-    const state = guardNote(id)?.state.state;
-    return state === "accepting" || state === "question";
-  };
-  const hearsAnswers = (id: string) => active?.id === id && (active.kind === "task" || isLimited(id));
+  const limits = (note: { state: string } | undefined) => note?.state === "accepting" || note?.state === "question";
+  const hearsAnswers = (id: string) => active?.id === id && (active.kind === "task" || limits(guardNote(id)?.state));
   const checkAnswers = (id: string) => {
     if (active?.id !== id) throw new ToolError("invalid", "This window does not work on this task.");
     if (!hearsAnswers(id)) {
@@ -179,21 +180,31 @@ export function createTools(options: ToolsOptions) {
       "Takes a ReachPath task or question for this window and returns its exact text. Call it before any work on the task. While a question is in progress, only reading in the shared folders is possible.",
       { task_id },
       {},
-      async (input, { signal }) => {
+      async (input, { signal, toolUseId }) => {
         if (active && active.id !== input.task_id) {
           throw new ToolError(
             "task_in_progress",
             `This window already works on ReachPath task ${active.id}. Finish it with task_finish or give it back with task_release first.`,
           );
         }
+        const seen = () => findAcceptCall(dataDir, { taskId: input.task_id, env, toolUseId })?.state;
         const body: AcceptRequest = {
           instance_id: instanceId,
-          permission_mode: toPermissionMode(guardNote(input.task_id)?.state.permission_mode),
+          permission_mode: toPermissionMode(seen()?.permission_mode),
         };
-        const task = await about(input.task_id, () => api.post(paths.accept(input.task_id), body, AcceptResponse, { signal }));
+        const task = await about(input.task_id, () => api.post(paths.accept(input.task_id), body, AcceptResponse, { signal })).catch(
+          (error: unknown) => {
+            if (!(error instanceof ApiError) || error.code !== "window_busy") throw error;
+            // This window holds nothing, so it is another window on the project, or a task that ReachPath still has to close.
+            throw new ToolError(
+              error.code,
+              `${error.message} The task you asked for stays in tasks_list. Accept it when the other one is over; if no window works on that one any more, this takes at most 2 minutes.`,
+            );
+          },
+        );
 
         if (task.kind === "question") {
-          if (!isLimited(task.id)) {
+          if (!limits(seen())) {
             log("guard_missing", { task_id: task.id });
             forget(task.id);
             await api.post(
@@ -486,7 +497,7 @@ export function createTools(options: ToolsOptions) {
         if (name === "task_release") giveBack(String(input.data["task_id"]));
         const work = async (signal: AbortSignal | undefined) => {
           await options.ready();
-          return entry.run(input.data, { signal });
+          return entry.run(input.data, { ...context, signal });
         };
         const isWayOut = name === "task_release" || (name === "tasks_list" && active !== null);
         return result({ ok: true, ...(await (isWayOut ? withLimit(context.signal, work) : work(context.signal))) });
@@ -501,9 +512,12 @@ export function createTools(options: ToolsOptions) {
     },
 
     status(): HeartbeatRequest {
+      // Without a task the guard writes no note, and a note about another task may be from another session.
+      const state = active ? guardNote(active.id)?.state : undefined;
       return {
         active_task_id: active?.id ?? null,
-        waiting_in_window: active !== null && guardNote(active.id)?.state.waiting === true,
+        waiting_in_window: state?.waiting === true,
+        permission_mode: toPermissionMode(state?.permission_mode),
       };
     },
     /** Whether an answer about this task may reach the conversation of this window. */

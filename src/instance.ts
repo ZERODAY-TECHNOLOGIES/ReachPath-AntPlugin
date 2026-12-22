@@ -105,6 +105,7 @@ export function createInstance(options: InstanceOptions) {
         await api.post(paths.heartbeat(id), status(), null, { signal, retries: 0 });
       } catch (error) {
         if (!(error instanceof ApiError)) throw error;
+        if (error.code !== "cancelled") log("heartbeat_failed", { code: error.code });
         if (isFinal(error)) return;
         if (error.code === "not_found") {
           registered = false;

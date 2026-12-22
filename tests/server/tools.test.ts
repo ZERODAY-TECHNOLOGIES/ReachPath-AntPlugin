@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -31,7 +31,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 /** The note the guard writes, in the documented shape. */
 const guard = (state: "accepting" | "question" | "task" | "closing", over: Record<string, unknown> = {}) => {
   mkdirSync(join(data, "guard"), { recursive: true });
-  const note = { v: 1, state, task_id: task, read_roots: [], permission_mode: "plan", updated_at: new Date().toISOString(), ...over };
+  const note = { v: 1, state, task_id: task, read_roots: [], permission_mode: "plan", updated_at: new Date().toISOString(), accept_calls: state === "accepting" ? ["toolu_1"] : [], ...over };
   writeFileSync(join(data, "guard", "s1.json"), JSON.stringify(note));
 };
 
@@ -83,8 +83,8 @@ function setup(replies: Record<string, Reply>, options: Partial<Parameters<typeo
     log: () => {},
     ...options,
   });
-  const call = async (name: string, args: unknown = {}) => {
-    const result = await tools.call(name, args);
+  const call = async (name: string, args: unknown = {}, toolUseId?: string) => {
+    const result = await tools.call(name, args, { toolUseId });
     expect(result.content).toHaveLength(1);
     const body = JSON.parse(result.content[0]!.text);
     expect(body.ok).toBe(!result.isError);
@@ -209,15 +209,42 @@ describe("tasks", () => {
       read_roots: [],
     });
     expect(calls[0]!.body).toEqual({ instance_id: "01JFABC0000000000000000001", permission_mode: "plan" });
-    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: false });
+    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: false, permission_mode: "plan" });
     guard("task", { waiting: true });
-    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: true });
+    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: true, permission_mode: "plan" });
   });
 
   it("reports an unknown permission mode without a guard note", async () => {
     const { call, calls } = setup({ [t("accept")]: accepted() });
     await call("task_accept", { task_id: task });
     expect(calls[0]!.body.permission_mode).toBe("unknown");
+  });
+
+  it("reports the current permission mode with every heartbeat, and never that of another session", async () => {
+    guard("accepting", { permission_mode: "default" });
+    const { call, tools } = setup({ [t("accept")]: accepted() });
+    expect(tools.status()).toEqual({ active_task_id: null, waiting_in_window: false, permission_mode: "unknown" });
+    await call("task_accept", { task_id: task });
+    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: false, permission_mode: "default" });
+    guard("task", { permission_mode: "bypassPermissions", waiting: true });
+    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: true, permission_mode: "bypassPermissions" });
+    guard("task", { permission_mode: "something new" });
+    expect(tools.status().permission_mode).toBe("unknown");
+    guard("task", { task_id: other, permission_mode: "default" });
+    expect(tools.status().permission_mode).toBe("unknown");
+    guard("task", { host_pid: 1, permission_mode: "default" });
+    writeFileSync(join(data, "guard", "s2.json"), readFileSync(join(data, "guard", "s1.json")));
+    rmSync(join(data, "guard", "s1.json"));
+    expect(tools.status().permission_mode).toBe("unknown");
+  });
+
+  it("says that a task can be accepted later when this project is busy with another", async () => {
+    guard("accepting");
+    const { call, tools } = setup({ [t("accept")]: new ApiError("window_busy", "Busy.") });
+    const body = await call("task_accept", { task_id: task });
+    expect(body).toMatchObject({ ok: false, code: "window_busy" });
+    expect(body.message).toMatch(/^Busy\. .*stays in tasks_list.*2 minutes/);
+    expect(tools.status().active_task_id).toBeNull();
   });
 
   it("marks text shaped by outside content", async () => {
@@ -240,6 +267,20 @@ describe("tasks", () => {
     expect(JSON.stringify(body)).not.toContain("HIDDEN");
     expect(calls[1]).toMatchObject({ path: t("finish"), body: { outcome: "failed", file_ids: [] } });
     expect(tools.status().active_task_id).toBeNull();
+  });
+
+  it("opens a question only for the very call that the guard let through", async () => {
+    guard("accepting");
+    const replies = { [t("accept")]: accepted({ kind: "question", text: "HIDDEN" }), [t("finish")]: { state: "failed" } };
+    const seen = setup(replies);
+    expect(await seen.call("task_accept", { task_id: task }, "toolu_1")).toMatchObject({ ok: true, text: "HIDDEN" });
+    expect(seen.calls[0]!.body.permission_mode).toBe("plan");
+    for (const [toolUseId, note] of [["toolu_2", {}], [undefined, { accept_calls: [] }]] as const) {
+      guard("accepting", note);
+      const { call, calls } = setup(replies);
+      expect(await call("task_accept", { task_id: task }, toolUseId)).toMatchObject({ code: "guard_unavailable" });
+      expect(calls[0]!.body.permission_mode).toBe("unknown");
+    }
   });
 
   it("works on one task at a time", async () => {

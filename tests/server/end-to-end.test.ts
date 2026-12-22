@@ -1,6 +1,6 @@
 // The built server between a real MCP client and the mock ReachPath, with the real guard playing the hooks.
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type MockServer, startMockServer } from "../../mock-server/index.ts";
@@ -38,13 +38,13 @@ afterEach(async () => {
   folder.remove();
 });
 
-async function connect(session = SESSION) {
+async function connect(session = SESSION, timeScale = 0.1) {
   const window = await start({
     file: built.file,
     folder,
     url: mock.url,
     key,
-    timeScale: 0.1,
+    timeScale,
     env: { CLAUDE_CODE_SESSION_ID: session },
   });
   open.push(window);
@@ -59,29 +59,32 @@ async function connect(session = SESSION) {
         tool_name: name.includes("_") ? `mcp__plugin_reachpath_reachpath__${name}` : name,
         tool_input,
         hook_event_name: (
-          { pre: "PreToolUse", post: "PostToolUse", "post-failure": "PostToolUseFailure", stop: "Stop" } as Record<string, string>
+          { start: "SessionStart", pre: "PreToolUse", post: "PostToolUse", "post-failure": "PostToolUseFailure", stop: "Stop", end: "SessionEnd" } as Record<string, string>
         )[command],
         ...extra,
       }),
       { CLAUDE_PLUGIN_DATA: folder.data, CLAUDE_PROJECT_DIR: folder.project },
       process.pid,
     );
+  guard("start", "x", {}, { source: "startup" });
+  let uses = 0;
   /** Calls a tool the way Claude Code does: hook, tool, hook. */
   const use = async (name: string, args: Record<string, unknown>) => {
-    const before = guard("pre", name, args);
+    const tool_use_id = `toolu_${++uses}`;
+    const before = guard("pre", name, args, { tool_use_id });
     expect(before.code).toBe(0);
     if (before.stdout) return { ok: false, denied: true };
-    const body = await window.call(name, args);
+    const body = await window.call(name, args, tool_use_id);
     const text = JSON.stringify(body);
-    if (body.ok) guard("post", name, args, { tool_response: [{ type: "text", text }] });
-    else guard("post-failure", name, args, { error: text });
+    if (body.ok) guard("post", name, args, { tool_use_id, tool_response: [{ type: "text", text }] });
+    else guard("post-failure", name, args, { tool_use_id, error: text });
     return body;
   };
   return { ...window, guard, use, denied: (name: string, args: object) => guard("pre", name, args).stdout !== "" };
 }
 
-async function connected(session?: string) {
-  const window = await connect(session);
+async function connected(session?: string, timeScale?: number) {
+  const window = await connect(session, timeScale);
   const { id } = mock.control.listSessions()[0]!;
   mock.control.setSessionState(id, "connected");
   mock.control.configureSession(id, { readRoots: ["docs"], permissionMode: "default" });
@@ -193,8 +196,9 @@ describe("the whole path", () => {
       state: "done",
     });
     expect(window.denied("Bash", { command: "ls" })).toBe(true);
-    window.guard("stop", "x", {});
-    expect(window.denied("Bash", { command: "ls" })).toBe(false);
+    window.guard("stop", "x", {}, { prompt_id: "p1" });
+    expect(window.guard("pre", "Bash", { command: "ls" }, { prompt_id: "p1" }).stdout).toContain("deny");
+    expect(window.guard("pre", "Bash", { command: "ls" }, { prompt_id: "p2" }).stdout).toBe("");
   });
 
   it("hands a question back when the hooks do not run", async () => {
@@ -208,6 +212,34 @@ describe("the whole path", () => {
     expect(await window.call("task_accept", { task_id: id })).toMatchObject({ code: "guard_unavailable" });
     expect(mock.control.getTask(id).state).toBe("failed");
     expect(window.visible()).not.toContain("HIDDEN");
+  });
+
+  it("does not open a question for a call the hooks did not see, even when an older note is there", async () => {
+    const window = await connected();
+    const { id } = mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "question", text: "HIDDEN" });
+    window.guard("pre", "task_accept", { task_id: id }, { tool_use_id: "toolu_old" });
+    expect(await window.call("task_accept", { task_id: id }, "toolu_new")).toMatchObject({ code: "guard_unavailable" });
+    expect(window.visible()).not.toContain("HIDDEN");
+  });
+
+  it("shows answers after /clear only once the new session has the limits too", async () => {
+    const window = await connected();
+    const { id } = mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "question" });
+    await window.use("task_accept", { task_id: id });
+    const { question_id } = await window.use("task_ask", { task_id: id, question: "Which one?" });
+    mock.control.answerQuestion(question_id, colleague.id, "HIDDEN");
+    window.guard("end", "x", {}, { reason: "clear" });
+    const now = { session_id: "after-clear" };
+    window.guard("start", "x", {}, { ...now, source: "clear" });
+    expect(window.guard("pre", "Bash", { command: "ls" }, now).stdout).toBe("");
+    expect(window.guard("pre", "task_answers", { task_id: id }, now).stdout).toBe("");
+    expect(await window.call("task_answers", { task_id: id })).toMatchObject({ ok: true, answers: [{ text: "HIDDEN" }] });
+    expect(window.guard("pre", "Bash", { command: "ls" }, now).stdout).toContain("deny");
+    // Giving it back also removes what the first session left behind.
+    window.guard("pre", "task_release", { task_id: id }, now);
+    const released = JSON.stringify(await window.call("task_release", { task_id: id }));
+    window.guard("post", "task_release", { task_id: id }, { ...now, tool_response: [{ type: "text", text: released }] });
+    expect(readdirSync(join(folder.data, "guard")).filter((name) => name.endsWith(".json"))).toEqual(["after-clear.json"]);
   });
 
   it("gives a question back to the queue", async () => {
@@ -259,6 +291,22 @@ describe("the whole path", () => {
     mock.control.cancelTask(id, colleague.id, "Not needed");
     await until(() => window.notices.some((n) => n.meta.kind === "cancelled"), "the cancellation");
     expect(await window.use("task_finish", { task_id: id, outcome: "done", answer: "x" })).toMatchObject({ code: "task_closed" });
+  });
+
+  it("keeps a long task alive with heartbeats that also say the permission mode", async () => {
+    const window = await connected(SESSION, 0.01);
+    const { id } = mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "task" });
+    await window.use("task_accept", { task_id: id });
+    window.guard("pre", "Bash", { command: "ls" }, { permission_mode: "acceptEdits" });
+    // Five minutes, in steps shorter than the 90 seconds a task lasts without a heartbeat.
+    for (let i = 0; i < 5; i++) {
+      const before = seen("POST", "/heartbeat").length;
+      mock.control.advanceClock(60);
+      await until(() => seen("POST", "/heartbeat").length > before + 1, "heartbeats");
+      expect(mock.control.getTask(id).state).toBe("running");
+    }
+    expect(mock.control.getSession(window.sessionId).permissionMode).toBe("acceptEdits");
+    expect(window.stderr()).not.toContain("heartbeat_failed");
   });
 
   it("announces what was already waiting once the owner connects the window", async () => {

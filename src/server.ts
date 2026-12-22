@@ -107,9 +107,11 @@ const again = createAgain({
 
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: tools.list() }));
 server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+  const toolUseId = request.params._meta?.["claudecode/toolUseId"];
   try {
     return await tools.call(request.params.name, request.params.arguments, {
       signal: AbortSignal.any([extra.signal, closing.signal]),
+      toolUseId: typeof toolUseId === "string" ? toolUseId : undefined,
     });
   } catch {
     throw new McpError(ErrorCode.InvalidParams, "Unknown tool");

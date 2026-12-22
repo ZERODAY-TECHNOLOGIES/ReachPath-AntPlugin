@@ -52,6 +52,7 @@ function setup(post: (path: string, body: any) => Promise<unknown>) {
   const calls: Array<{ path: string; body: any }> = [];
   const states: string[] = [];
   const controller = new AbortController();
+  const logged: string[] = [];
   const instance = createInstance({
     id: ulid(),
     api: {
@@ -66,13 +67,13 @@ function setup(post: (path: string, body: any) => Promise<unknown>) {
       computer_name: "LAPTOP",
       client: { plugin: "0.1.0", claude_code: "2.1.355", os: "linux" },
     },
-    status: () => ({ active_task_id: null, waiting_in_window: true }),
+    status: () => ({ active_task_id: null, waiting_in_window: true, permission_mode: "plan" as const }),
     onState: (s) => states.push(s),
     timeScale: 0.001,
     signal: controller.signal,
-    log: () => {},
+    log: (event, fields) => logged.push(`${event} ${fields?.code ?? ""}`),
   });
-  return { instance, calls, states, stop: () => controller.abort() };
+  return { instance, calls, states, logged, stop: () => controller.abort() };
 }
 const until = async (check: () => boolean) => {
   for (let i = 0; i < 400 && !check(); i++) await new Promise((r) => setTimeout(r, 5));
@@ -89,7 +90,7 @@ describe("instance", () => {
     expect(s.calls[0]!.body).toMatchObject({ instance_id: s.instance.id, project_name: "Demo", channel: "unknown" });
     expect(s.calls[1]).toEqual({
       path: `/instances/${s.instance.id}/heartbeat`,
-      body: { active_task_id: null, waiting_in_window: true },
+      body: { active_task_id: null, waiting_in_window: true, permission_mode: "plan" },
     });
     expect(s.states).toEqual(["pending_owner"]);
   });
@@ -106,6 +107,18 @@ describe("instance", () => {
     await until(() => attempts === 3);
     await s.instance.ready();
     s.stop();
+  });
+
+  it("logs a refused heartbeat by its code, and goes on", async () => {
+    const s = setup(async (path) => {
+      if (path === "/instances") return registered;
+      throw new ApiError("invalid", "The text of a refusal.");
+    });
+    s.instance.start();
+    await until(() => s.calls.length >= 4);
+    s.stop();
+    expect(s.logged.filter((line) => line === "heartbeat_failed invalid").length).toBeGreaterThanOrEqual(2);
+    expect(s.logged.join()).not.toContain("refusal");
   });
 
   it("stops when the key no longer works and says so", async () => {
