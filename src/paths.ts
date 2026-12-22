@@ -131,6 +131,10 @@ const SECRET_NAMES = new Set([
 const SECRET_STARTS = [".env", "id_", "credentials", "secrets", ".credentials", ".secrets"];
 // client_secret_1.json, app-secrets.yaml, secret.yaml; but not secretary.md.
 const SECRET_WORD = /(^|[._-])(secrets?|credentials?)([._-]|$)/;
+// tokens.json, passwords.txt, service-account.json, env.prod; but not token.ts or env.d.ts, which are code about them.
+const SECRET_FILE =
+  /^env[._-]|(^|[._-])(tokens?|passwords?|passwd|htpasswd|api[._-]?keys?|service[._-]?accounts?([._-]?keys?)?)([._-]|$)/;
+const CODE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|css|scss|sass|less|vue|svelte|html|go|py|rb|rs|java|kt|swift|cs|c|cc|cpp|h|hpp|php|dart|scala)$/;
 const SECRET_ENDS = [".env", ".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"];
 
 /** Judges one file or folder name, on every system the way the least strict disk would match it. */
@@ -143,6 +147,7 @@ export function isSecretName(name: string): boolean {
   return (
     SECRET_NAMES.has(plain) ||
     SECRET_WORD.test(plain) ||
+    (SECRET_FILE.test(plain) && !CODE.test(plain)) ||
     plain.includes(".env.") ||
     SECRET_STARTS.some((start) => plain.startsWith(start)) ||
     SECRET_ENDS.some((end) => plain.endsWith(end))

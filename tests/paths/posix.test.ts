@@ -149,14 +149,16 @@ describe("folders above the project", () => {
 describe("secret names", () => {
   it.each([
     "prod.env", "PROD.ENV", "prod.env.local", "secret.yaml", "secret", "secret-key.txt", "client_secret_1.json", "app-secrets.yaml",
-    "credential.json", "aws-credentials", "db.secret", ".env.example",
+    "env.prod", "env.production.local", "env-staging", "tokens.json", "token.txt", "access_token", "api-tokens.yaml", "passwords.txt",
+    "password.md", "db-password", "passwd", ".htpasswd", "htpasswd.bak", "service-account.json", "service_account_prod.json",
+    "serviceAccountKey.json", "api_keys.json", "apikey.txt", "credential.json", "aws-credentials", "db.secret", ".env.example",
     ".env", ".env.local", ".ENV", ".envrc", ".env.", ".env ", ".Env.Production", "a.pem", "A.PEM", "tls.key", "x.pfx",
     "x.p12", "x.kdbx", "id_rsa", "id_rsa.pub", "id_ed25519", "ID_ED25519_work", "id_ecdsa", "credentials",
     "credentials.json", "Credentials.xml", "secrets", "secrets.yaml", ".git", ".GIT", ".ssh", ".aws", ".azure", ".claude",
     ".npmrc", ".netrc", "_netrc", ".pypirc", ".pgpass", ".git-credentials", "x.ppk", "x.jks", "x.keystore", ".gnupg",
     ".kube", ".docker", ".credentials.json", ".g\u200cit", ".\u017fsh", "a.pem. .",
   ])("%j", (name) => expect(isSecretName(name)).toBe(true));
-  it.each(["a.md", "env", "environment.ts", ".gitignore", ".github", "keys.ts", "monkey", "a.keys", "my-id_rsa.txt", "grid_x", ".", "", "secretary.md", "accredentials.md", "env.ts", "vite-env.d.ts", "nosecret.md"])(
+  it.each(["a.md", "env", "environment.ts", ".gitignore", ".github", "keys.ts", "monkey", "a.keys", "my-id_rsa.txt", "grid_x", ".", "", "secretary.md", "accredentials.md", "env.ts", "vite-env.d.ts", "nosecret.md", "tokenizer.json", "token.ts", "design-tokens.css", "password-reset.tsx", "env.d.ts", "env.mjs", "service-account.go", "environment.json"])(
     "not %j",
     (name) => expect(isSecretName(name)).toBe(false),
   );
