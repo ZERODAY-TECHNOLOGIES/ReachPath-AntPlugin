@@ -4,6 +4,7 @@ import { closeSync, openSync, readdirSync, readSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import type { Api } from "./api.ts";
 import { paths, UploadResponse } from "./contract.ts";
+import { compileGlob } from "./glob.ts";
 import { checkHandover, checkPath, isSecretName, MAX_HANDOVER_BYTES, type PathRefusal } from "./paths.ts";
 
 const REASONS: Record<PathRefusal, string> = {
@@ -83,6 +84,8 @@ function readAll(file: OpenFile): Buffer<ArrayBuffer> {
 
 const MAX_RESULTS = 200;
 const MAX_VISITED = 50_000;
+/** The server does nothing else during a search, so a large project gives a partial result. */
+const MAX_SEARCH_MS = 3_000;
 const MAX_SEARCHED_BYTES = 1024 * 1024;
 
 /** Names of files inside the shared folders. Contents are searched but never returned. */
@@ -93,11 +96,12 @@ export function searchFiles(options: {
   roots: readonly string[];
 }): { files: string[]; truncated: boolean } {
   const { projectRoot, roots } = options;
-  const matches = globMatcher(options.pattern);
+  const matches = compileGlob(options.pattern) ?? (() => false);
   const text = options.text?.toLowerCase();
   const found = new Set<string>();
   let visited = 0;
   let truncated = false;
+  const deadline = Date.now() + MAX_SEARCH_MS;
 
   const walk = (folder: string) => {
     let entries;
@@ -108,7 +112,7 @@ export function searchFiles(options: {
     }
     for (const entry of entries) {
       if (truncated) return;
-      if (++visited > MAX_VISITED || found.size >= MAX_RESULTS) {
+      if (++visited > MAX_VISITED || found.size >= MAX_RESULTS || Date.now() > deadline) {
         truncated = true;
         return;
       }
@@ -150,36 +154,6 @@ function contains(file: string, text: string): boolean {
 
 export function isSafePattern(pattern: string): boolean {
   return !pattern.split(/[\\/]/).includes("..") && !isAbsolute(pattern) && !win32.isAbsolute(pattern) && !pattern.startsWith("~");
-}
-
-/** Supports *, **, ? and {a,b}. A pattern without a slash matches the file name in any folder. */
-function globMatcher(pattern: string): (name: string) => boolean {
-  let source = "";
-  let depth = 0;
-  const inAnyFolder = pattern.includes("/") ? pattern.replace(/^\.\//, "") : `**/${pattern}`;
-  // Repeated wildcards mean the same as one, and would make matching slow.
-  const glob = inAnyFolder.replace(/\*{3,}/g, "**").replace(/(?:\*\*\/)+/g, "**/");
-  for (let i = 0; i < glob.length; i++) {
-    const char = glob[i] as string;
-    if (char === "*" && glob[i + 1] === "*") {
-      i++;
-      if (glob[i + 1] === "/") {
-        i++;
-        source += "(?:[^/]+/)*";
-      } else source += ".*";
-    } else if (char === "*") source += "[^/]*";
-    else if (char === "?") source += "[^/]";
-    else if (char === "{" && glob.includes("}", i)) {
-      depth++;
-      source += "(?:";
-    } else if (char === "}" && depth) {
-      depth--;
-      source += ")";
-    } else if (char === "," && depth) source += "|";
-    else source += char.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-  }
-  const expression = new RegExp(`^${source}${")".repeat(depth)}$`, "i");
-  return (name) => expression.test(name);
 }
 
 export function resolveRoots(projectRoot: string, readRoots: readonly string[]): string[] {

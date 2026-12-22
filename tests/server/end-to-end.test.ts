@@ -238,6 +238,30 @@ describe("the whole path", () => {
     expect(await window.use("task_finish", { task_id: id, outcome: "done", answer: "x" })).toMatchObject({ code: "task_closed" });
   });
 
+  it("announces what was already waiting once the owner connects the window", async () => {
+    const first = await connected();
+    await until(() => seen("GET", "/events").length === 1, "the first stream");
+    mock.control.createTask({ sessionId: first.sessionId, requestedBy: colleague.id, kind: "task", title: "Waiting" });
+    await first.close();
+    open = [];
+    mock.control.setSessionState(first.sessionId, "disconnected");
+    const window = await connect();
+    await until(() => seen("GET", "/events").length === 2, "the stream");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(window.notices).toEqual([]);
+    mock.control.setSessionState(first.sessionId, "connected");
+    // Less than the 6 seconds after which a silent stream is opened again at this scale.
+    await until(() => window.notices.length === 1, "the notice", 3000);
+  });
+
+  it("never sends the computer key inside a text, however it is written", async () => {
+    const window = await connected();
+    const { id } = mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "task" });
+    await window.use("task_accept", { task_id: id });
+    await window.use("task_finish", { task_id: id, outcome: "done", answer: `KEY_${key} and x${key}` });
+    expect(mock.control.getTask(id).answer).toBe("KEY_[redacted] and x[redacted]");
+  });
+
   it("reads the CRM as outside content", async () => {
     const window = await connected();
     const { id } = mock.control.createCompany({

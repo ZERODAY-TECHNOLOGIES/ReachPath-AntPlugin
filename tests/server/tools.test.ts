@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApiError } from "../../src/api.ts";
-import { writeGuardState, type GuardStateName } from "../../src/guard-state.ts";
+import { redact } from "../../src/redact.ts";
 import { createTools } from "../../src/tools.ts";
 
 const task = "01JFABC0000000000000000000";
@@ -28,19 +28,12 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-const guard = (state: GuardStateName, over: Record<string, unknown> = {}) =>
-  writeGuardState(data, "s1", {
-    v: 1,
-    state,
-    task_id: task,
-    read_roots: [],
-    permission_mode: "plan",
-    updated_at: new Date().toISOString(),
-    waiting: false,
-    host_pid: 0,
-    ended_prompt: "",
-    ...over,
-  });
+/** The note the guard writes, in the documented shape. */
+const guard = (state: "accepting" | "question" | "task", over: Record<string, unknown> = {}) => {
+  mkdirSync(join(data, "guard"), { recursive: true });
+  const note = { v: 1, state, task_id: task, read_roots: [], permission_mode: "plan", updated_at: new Date().toISOString(), ...over };
+  writeFileSync(join(data, "guard", "s1.json"), JSON.stringify(note));
+};
 
 const accepted = (over: Record<string, unknown> = {}) => ({
   id: task,
@@ -76,6 +69,7 @@ function setup(replies: Record<string, Reply>, options: Partial<Parameters<typeo
     } as any,
     ready: async () => {},
     instanceId: "01JFABC0000000000000000001",
+    mask: (text) => redact(text, ["the-computer-key"]),
     projectDir: project,
     dataDir: data,
     env: { CLAUDE_CODE_SESSION_ID: "s1" },
@@ -308,6 +302,25 @@ describe("tasks", () => {
   });
 });
 
+describe("a window that lost the conversation, as after /clear", () => {
+  it("still says which task it works on, and can give it back", async () => {
+    guard("accepting");
+    const { call } = setup({
+      "/tasks": { tasks: [] },
+      [t("accept")]: accepted({ title: "Write\nit" }),
+      [t("release")]: { state: "declined" },
+    });
+    expect(await call("tasks_list")).toEqual({ ok: true, tasks: [] });
+    await call("task_accept", { task_id: task });
+    const refused = await call("task_accept", { task_id: other });
+    expect(refused.code).toBe("task_in_progress");
+    expect(refused.message).toContain(task);
+    expect(await call("tasks_list")).toEqual({ ok: true, tasks: [], in_progress: { id: task, kind: "task", title: "Write it" } });
+    expect(await call("task_release", { task_id: task })).toEqual({ ok: true, state: "declined" });
+    expect(await call("tasks_list")).toEqual({ ok: true, tasks: [] });
+  });
+});
+
 describe("taking the window back", () => {
   it("forgets the task even when ReachPath does not answer", async () => {
     guard("accepting");
@@ -424,6 +437,12 @@ describe("files", () => {
 });
 
 describe("CRM", () => {
+  it("masks keys in the search text", async () => {
+    const { call, calls } = setup({});
+    await call("crm_search", { query: `${secret} the-computer-key` });
+    expect(calls).toEqual([{ path: "/crm/search?q=%5Bredacted%5D+%5Bredacted%5D&limit=10" }]);
+  });
+
   it("marks what it returns as outside content", async () => {
     const company = { id: question, name: "Example Ltd", country: null, status: "lead" };
     const { call, calls } = setup({
@@ -482,6 +501,31 @@ describe("project_search", () => {
     symlinkSync(join(project, "private"), join(project, "docs", "link"));
     symlinkSync(join(project, "private", "plan.md"), join(project, "docs", "plan.md"));
     expect(await search({ pattern: "**" }, ["docs"])).toMatchObject({ files: ["docs/guide.md"] });
+  });
+  it("matches the usual patterns", async () => {
+    for (const name of ["a.ts", "ab.ts", "a.test.ts", "A+B (1).md", "deep/er/a.ts"]) {
+      mkdirSync(join(project, "docs", name, ".."), { recursive: true });
+      writeFileSync(join(project, "docs", name), "x");
+    }
+    const find = async (pattern: string) => (await search({ pattern }, ["docs"])).files;
+    expect(await find("?.ts")).toEqual(["docs/a.ts", "docs/deep/er/a.ts"]);
+    expect(await find("docs/*.ts")).toEqual(["docs/a.test.ts", "docs/a.ts", "docs/ab.ts"]);
+    expect(await find("docs/**/a.ts")).toEqual(["docs/a.ts", "docs/deep/er/a.ts"]);
+    expect(await find("**/er/**")).toEqual(["docs/deep/er/a.ts"]);
+    expect(await find("a+b (1).*")).toEqual(["docs/A+B (1).md"]);
+    expect(await find("a{b,.test}.ts")).toEqual(["docs/a.test.ts", "docs/ab.ts"]);
+    expect(await find("{a,{ab,x}}.ts")).toEqual(["docs/a.ts", "docs/ab.ts", "docs/deep/er/a.ts"]);
+    expect(await find("a.[t]s")).toEqual([]);
+    expect(await find("{a.ts")).toEqual([]);
+  });
+  it.each(["*?".repeat(11) + "#", "*a".repeat(90) + "#", "**/*".repeat(45) + "#", "{a,b}".repeat(40)])("answers fast for %s", async (pattern) => {
+    writeFileSync(join(project, "docs", "a".repeat(200)), "x");
+    writeFileSync(join(project, "docs", "customer-report-2026-final-version.md"), "x");
+    const started = performance.now();
+    const found = await search({ pattern }, ["docs"]);
+    expect(performance.now() - started).toBeLessThan(1000);
+    if (found.ok) expect(found.files).toEqual([]);
+    else expect(found.code).toBe("invalid");
   });
   it("refuses patterns that leave the project, and works only during a question", async () => {
     expect(await search({ pattern: "../*" }, ["."])).toMatchObject({ code: "invalid" });

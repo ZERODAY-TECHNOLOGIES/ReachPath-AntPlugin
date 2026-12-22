@@ -12,6 +12,7 @@ import { cleanupGuardStates } from "./guard-state.ts";
 import { createInstance, identifyProject, type Instance, ulid } from "./instance.ts";
 import { createLog } from "./log.ts";
 import { type ChannelNotice, createNotices } from "./notices.ts";
+import { redact } from "./redact.ts";
 import { createTools } from "./tools.ts";
 
 /** Both are fixed by scripts/build.mjs. */
@@ -68,6 +69,7 @@ const tools = createTools({
     await instance.ready();
   },
   instanceId,
+  mask: (text) => redact(text, [config.key]),
   projectDir,
   dataDir: config.dataDir,
   env: process.env,

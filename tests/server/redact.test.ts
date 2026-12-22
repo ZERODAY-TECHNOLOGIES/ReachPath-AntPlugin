@@ -42,4 +42,24 @@ describe("redact", () => {
   it("masks exact values it is given, whatever their shape", () => {
     expect(redact("a hunter2-long b", ["hunter2-long"])).toBe("a [redacted] b");
   });
+
+  it("masks a ReachPath key glued to other text", () => {
+    const key = "rpc_" + "A".repeat(43);
+    for (const before of ["x_", "x", "7", "KEY_", "-"]) expect(redact(before + key)).toBe(`${before}[redacted]`);
+  });
+
+  it("masks other keys after an underscore", () => {
+    expect(redact("token_" + "gh" + "p_" + "d".repeat(36))).toBe("token_[redacted]");
+    expect(redact("key_sk-" + "ant-api03-" + "b".repeat(40))).toBe("key_[redacted]");
+  });
+
+  it.each(["sk-", "eyJaaaaaaaa-", "eyJaaaaaaaa.", "-----BEGIN ", "-----BEGIN PRIVATE KEY-----END ", "A", "rpc_", "Bearer ", "AccountKey=", "xoxb-", "a.", "0"])(
+    "stays fast on a long answer made of %j",
+    (part) => {
+      const text = part.repeat(Math.ceil(100_000 / part.length)).slice(0, 100_000);
+      const started = performance.now();
+      redact(text);
+      expect(performance.now() - started).toBeLessThan(500);
+    },
+  );
 });

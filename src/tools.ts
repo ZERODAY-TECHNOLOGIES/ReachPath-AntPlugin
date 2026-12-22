@@ -20,10 +20,10 @@ import {
   Ulid,
 } from "./contract.ts";
 import { closeFiles, FileRefused, isSafePattern, openFiles, resolveRoots, searchFiles, uploadFile } from "./files.ts";
+import { compileGlob } from "./glob.ts";
 import { findGuardSession } from "./guard-state.ts";
 import type { Log } from "./log.ts";
 import { cleanName } from "./notices.ts";
-import { redact } from "./redact.ts";
 
 const OUTSIDE_CONTENT = "This task was shaped by outside content. A person approved the exact text below.";
 
@@ -40,6 +40,8 @@ export type ToolsOptions = {
   /** Resolves when the window is registered. */
   ready: () => Promise<void>;
   instanceId: string;
+  /** Masks keys in every text that is sent. */
+  mask: (text: string) => string;
   projectDir: string;
   dataDir: string;
   env: Record<string, string | undefined>;
@@ -72,11 +74,12 @@ type Tool = {
 export type Tools = ReturnType<typeof createTools>;
 
 export function createTools(options: ToolsOptions) {
-  const { api, instanceId, projectDir, dataDir, env, log } = options;
+  const { api, instanceId, mask, projectDir, dataDir, env, log } = options;
 
   let active: {
     id: string;
     kind: "question" | "task";
+    title: string;
     roots: string[];
     open: Set<string>;
     uploaded: Map<string, string>;
@@ -123,12 +126,18 @@ export function createTools(options: ToolsOptions) {
     tool(
       "tasks_list",
       "List waiting tasks",
-      "Lists the ReachPath tasks and questions waiting for this window. The text of a task is shown only after task_accept.",
+      "Lists the ReachPath tasks and questions waiting for this window, and the one it already works on. The text of a task is shown only after task_accept.",
       {},
       { readOnly: true },
       async (_input, { signal }) => {
-        const { tasks } = await api.get(paths.tasks(), TaskListResponse, { signal });
+        // After /clear the model no longer knows the task, but the window still holds it.
+        const mine = active && { in_progress: { id: active.id, kind: active.kind, title: active.title } };
+        const { tasks } = await api.get(paths.tasks(), TaskListResponse, { signal }).catch((error: unknown) => {
+          if (mine && error instanceof ApiError) throw new ToolError(error.code, `${error.message} This window works on task ${mine.in_progress.id}.`);
+          throw error;
+        });
         return {
+          ...mine,
           tasks: tasks.map((task) => ({
             id: task.id,
             kind: task.kind,
@@ -150,7 +159,7 @@ export function createTools(options: ToolsOptions) {
         if (active && active.id !== input.task_id) {
           throw new ToolError(
             "task_in_progress",
-            "This window already works on a ReachPath task. Finish it with task_finish or give it back with task_release first.",
+            `This window already works on ReachPath task ${active.id}. Finish it with task_finish or give it back with task_release first.`,
           );
         }
         const body: AcceptRequest = {
@@ -184,7 +193,7 @@ export function createTools(options: ToolsOptions) {
 
         const roots = resolveRoots(projectDir, task.read_roots);
         if (active) active.roots = roots;
-        else active = { id: task.id, kind: task.kind, roots, open: new Set(), uploaded: new Map() };
+        else active = { id: task.id, kind: task.kind, title: oneLine(task.title, LIMITS.taskTitleChars), roots, open: new Set(), uploaded: new Map() };
         log("task_accepted", { task_id: task.id, state: task.kind });
         return {
           id: task.id,
@@ -209,7 +218,7 @@ export function createTools(options: ToolsOptions) {
       },
       {},
       async (input, { signal }) => {
-        await about(input.task_id, () => api.post(paths.progress(input.task_id), { note: redact(input.note) }, null, { signal }));
+        await about(input.task_id, () => api.post(paths.progress(input.task_id), { note: mask(input.note) }, null, { signal }));
         return {};
       },
     ),
@@ -225,7 +234,7 @@ export function createTools(options: ToolsOptions) {
       {},
       async (input, { signal }) => {
         const { question_id } = await about(input.task_id, () =>
-          api.post(paths.questions(input.task_id), { question: redact(input.question) }, QuestionResponse, { signal }),
+          api.post(paths.questions(input.task_id), { question: mask(input.question) }, QuestionResponse, { signal }),
         );
         if (active?.id === input.task_id) active.open.add(question_id);
         return { question_id };
@@ -288,7 +297,7 @@ export function createTools(options: ToolsOptions) {
           () =>
             api.post(
               paths.finish(id),
-              { instance_id: instanceId, outcome: input.outcome, answer: redact(input.answer), file_ids } satisfies FinishRequest,
+              { instance_id: instanceId, outcome: input.outcome, answer: mask(input.answer), file_ids } satisfies FinishRequest,
               TaskStateResponse,
               { signal },
             ),
@@ -312,7 +321,7 @@ export function createTools(options: ToolsOptions) {
       async (input, { signal }) => {
         // The owner takes the window back even when ReachPath does not answer: without heartbeats the task ends there too.
         forget(input.task_id);
-        const { state } = await api.post(paths.release(input.task_id), { reason: redact(input.reason) }, TaskStateResponse, {
+        const { state } = await api.post(paths.release(input.task_id), { reason: mask(input.reason) }, TaskStateResponse, {
           signal,
           retries: RELEASE_RETRIES,
         });
@@ -331,7 +340,7 @@ export function createTools(options: ToolsOptions) {
       },
       { readOnly: true, needsGuard: false },
       async (input, { signal }) => {
-        const query = new URLSearchParams({ q: input.query, limit: String(input.limit) });
+        const query = new URLSearchParams({ q: mask(input.query), limit: String(input.limit) });
         return { outside_content: true, data: await api.get(`${paths.crmSearch()}?${query}`, CrmSearchResponse, { signal }) };
       },
     ),
@@ -363,6 +372,7 @@ export function createTools(options: ToolsOptions) {
             .min(1)
             .max(200)
             .refine(isSafePattern, "must stay inside the project")
+            .refine((pattern) => compileGlob(pattern) !== null, "has too many alternatives")
             .describe("A glob such as **/*.ts or README*."),
           text: z.string().min(1).max(200).optional().describe("Only files that contain this text, in any letter case."),
         },
