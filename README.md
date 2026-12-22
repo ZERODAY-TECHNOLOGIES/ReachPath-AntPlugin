@@ -24,8 +24,8 @@ Connects a Claude Code window to your organization's ReachPath assistant. People
 
 ## What it sends to ReachPath
 
-- **To show the window:** the computer's name, the project folder's name, a code for the project, the versions of the plugin and of Claude Code, the operating system, and that the window is open.
-- **For a task:** which task it accepted, the permission mode of the window, whether Claude Code is waiting for a person at a permission prompt, progress notes, questions to the person who asked, the answer, the reason a task was given back, and the files handed over with their names.
+- **To show the window:** the computer's name, the project folder's name, a code for the project, the versions of the plugin and of Claude Code, the operating system, that the window is open, and its permission mode. The last two go out every 30 seconds, also when there is no task.
+- **For a task:** which task it accepted, the permission mode at that moment, whether Claude Code is waiting for a person at a permission prompt, progress notes, questions to the person who asked, the answer, the reason a task was given back, and the files handed over with their names.
 - **For the CRM:** the text you or Claude search for, and the ids of the companies opened.
 
 [PRIVACY.md](PRIVACY.md) has the details, and what stays on your computer.
@@ -35,6 +35,8 @@ Connects a Claude Code window to your organization's ReachPath assistant. People
 A ReachPath account, Claude Code 2.1.295 or later, and Node.js 20 or later, installed as a real program that `node` starts.
 
 The protection for questions runs on Node.js before every tool. If Claude Code cannot start `node`, it blocks every tool in every window while the plugin is enabled, also when no task is open. To undo that, type `/plugin`, turn ReachPath off and close the menu. Turn it on again after `node` works.
+
+A conversation that is resumed or forked without being saved to disk, for example with `--no-session-persistence`, works as usual unless a ReachPath question was open in another conversation on this computer. Then the plugin cannot tell whether that question is in this conversation too, and it blocks the tools. Type `/reachpath:stop` to free the window, or start a new session.
 
 ## Tools Claude gets
 
