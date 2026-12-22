@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { buildServer, type Folder, KEY, makeFolder, SESSION, start, stub, until } from "./harness.ts";
+import { buildServer, type Folder, KEY, makeFolder, NODE, SESSION, start, stub, until } from "./harness.ts";
 
 let dev: { file: string; remove: () => void };
 let release: { file: string; remove: () => void };
@@ -31,7 +31,7 @@ describe("protocol", () => {
       expect(version < "2026-07-28", version).toBe(true);
 
     // The same first messages as Claude Code 2.1.355: a probe for the new revision, then the older handshake.
-    const child = spawn(process.execPath, [release.file], { cwd: folder.project, env: { PATH: process.env.PATH } });
+    const child = spawn(NODE, [release.file], { cwd: folder.project, env: { PATH: process.env.PATH } });
     const lines: any[] = [];
     let buffer = "";
     child.stdout.on("data", (chunk) => {
@@ -182,7 +182,7 @@ describe("closing", () => {
       response.writeHead(200, { "content-type": "application/json" }).end('{"tasks":[]}');
     });
   const run = async (url: string) => {
-    const child = spawn(process.execPath, [dev.file], {
+    const child = spawn(NODE, [dev.file], {
       cwd: folder.project,
       stdio: ["pipe", "pipe", "ignore"],
       env: {

@@ -10,6 +10,8 @@ import { build } from "../../scripts/build.mjs";
 
 export const KEY = "rpc_" + "K".repeat(43);
 export const SESSION = "test-session";
+/** The Node the built files run on. CI tests them on Node 20, on which the test tools themselves no longer run. */
+export const NODE = process.env.REACHPATH_TEST_NODE || process.execPath;
 
 export type Folder = { root: string; project: string; data: string; remove: () => void };
 export function makeFolder(name = "Demo"): Folder {
@@ -40,7 +42,7 @@ export type StartOptions = {
 export async function start(options: StartOptions) {
   const { file, folder } = options;
   const transport = new StdioClientTransport({
-    command: process.execPath,
+    command: NODE,
     args: [file],
     cwd: folder.project,
     stderr: "pipe",
