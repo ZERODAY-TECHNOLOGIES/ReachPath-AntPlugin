@@ -33,7 +33,8 @@ Before a note, a question, an answer, a reason or a search text is sent, the plu
 ## What stays on your computer
 
 - **The computer key** is kept by Claude Code in its credential store, not in `settings.json`.
-- **The plugin's data folder** holds a random secret used to make the project code, and one small file for each window with a task in progress: the id of the task, the folders it may read, the permission mode. That file is deleted when the task or the session ends, or after 7 days if the session ended unexpectedly.
+- **The plugin's data folder** holds a random secret used to make the project code, and small files for the windows that worked on a task: the ids of tasks, the folders a question may read, the permission mode. The file about a task is deleted after its work ends. If a conversation closes during a question, its file stays, because the limits of the question must still hold when the conversation is resumed.
+- **The conversation file** that Claude Code keeps on your computer is read by the plugin in a few cases, for example to see whether a resumed conversation still holds a question. This happens only on your computer. Nothing from it is sent.
 - **The log** has ids, states, codes and durations. It never has the key, the text of tasks, answers or full paths.
 
 ## Your choices
