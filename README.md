@@ -17,9 +17,17 @@ Connects a Claude Code window to your organization's ReachPath assistant. People
 
 ## What it does not do
 
-- It does not send your conversation to ReachPath. Only the task status, the answer and the files handed over for that task are sent. The full list is in [PRIVACY.md](PRIVACY.md).
+- It does not send your conversation to ReachPath. What it does send is listed below.
 - It does not ask for, see or store your Claude login.
 - It does not change your Claude Code permissions.
+
+## What it sends to ReachPath
+
+- **To show the window:** the computer's name, the project folder's name, a code for the project, the versions of the plugin and of Claude Code, the operating system, and that the window is open.
+- **For a task:** which task it accepted, the permission mode of the window, whether Claude Code is waiting for a person at a permission prompt, progress notes, questions to the person who asked, the answer, the reason a task was given back, and the files handed over with their names.
+- **For the CRM:** the text you or Claude search for, and the ids of the companies opened.
+
+[PRIVACY.md](PRIVACY.md) has the details, and what stays on your computer.
 
 ## Requirements
 
@@ -38,6 +46,8 @@ npm run typecheck
 npm run build            # dist/, committed; must match the sources
 npm run build -- --dev   # dist-dev/, not committed
 ```
+
+The tests need Node.js 22.12 or later. The built files run on Node.js 20 too, and CI starts them on it.
 
 The address of ReachPath is fixed in `dist/server.mjs` by the build, from the variable `REACHPATH_BUILD_URL`. Without it, the tools answer that the plugin is not configured.
 
