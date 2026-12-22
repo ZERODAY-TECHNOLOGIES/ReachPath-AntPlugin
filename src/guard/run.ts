@@ -4,17 +4,19 @@ import { basename } from "node:path";
 import {
   GUARD_VERSION,
   deleteGuardState,
+  deletePermissionMode,
   dropOtherSessions,
   listGuardStates,
   readGuardState,
   readHistory,
   updateGuardState,
   updateHistory,
+  writePermissionMode,
   type GuardState,
   type GuardStateName,
 } from "../guard-state.ts";
 import { checkPath } from "../paths.ts";
-import { endsTask, isSubagent, parseHook, parseToolCall, parseToolResult, permissionMode, promptId, type ToolCall } from "./input.ts";
+import { endsTask, isSubagent, parseHook, parseToolCall, parseToolResult, permissionMode, promptId, type HookInput, type ToolCall } from "./input.ts";
 import { callResult, compactNote, findOpenQuestion, holdsPrompt, readTranscript } from "./transcript.ts";
 import { isSafePattern, mayHoldSecrets } from "./search.ts";
 
@@ -58,9 +60,14 @@ export function runGuard(
     const context: Context = { data: env["CLAUDE_PLUGIN_DATA"] ?? "", project: env["CLAUDE_PROJECT_DIR"] || undefined, hostPid };
     switch (command) {
       case "start":
-        return { code: 0, stdout: start(input, context), stderr: "" };
+        return { code: 0, stdout: start(parseHook(input, "SessionStart"), context), stderr: "" };
+      case "prompt":
+        rememberMode(parseHook(input, "UserPromptSubmit"), context);
+        break;
       case "pre": {
-        const reason = pre(parseToolCall(input, "PreToolUse"), context);
+        const call = parseToolCall(input, "PreToolUse");
+        const reason = pre(call, context);
+        rememberMode(call, context);
         return { code: 0, stdout: reason === null ? "" : deny(reason), stderr: "" };
       }
       case "post":
@@ -69,12 +76,18 @@ export function runGuard(
       case "post-failure":
         postFailure(parseToolCall(input, "PostToolUseFailure"), context);
         break;
-      case "permission":
-        setWaiting(parseHook(input, "PermissionRequest").session_id, context, true);
+      case "permission": {
+        const hook = parseHook(input, "PermissionRequest");
+        rememberMode(hook, context);
+        setWaiting(hook.session_id, context, true);
         break;
-      case "stop":
-        stop(input, context);
+      }
+      case "stop": {
+        const hook = parseHook(input, "Stop");
+        rememberMode(hook, context);
+        stop(hook, context);
         break;
+      }
       case "end":
         end(parseHook(input, "SessionEnd").session_id, context);
         break;
@@ -93,6 +106,16 @@ function deny(reason: string): string {
   return JSON.stringify({
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
   });
+}
+
+/** Every event used here carries the mode, so a missing one is not known. A subagent can have a mode of its own. */
+function rememberMode({ session_id, raw }: HookInput, context: Context, begins = false): void {
+  if (isSubagent(raw)) return;
+  try {
+    writePermissionMode(context.data, session_id, { permissionMode: permissionMode(raw), hostPid: context.hostPid, begins });
+  } catch {
+    // Only what the server reports about the window. It must never stop a tool or a prompt.
+  }
 }
 
 /** Null lets the call go on to Claude Code's own permission rules. */
@@ -139,8 +162,8 @@ function pre(call: ToolCall, context: Context): string | null {
 }
 
 /** Remembers how a session began, and marks a summary with the question that is still open. */
-function start(input: string, context: Context): string {
-  const { session_id, raw } = parseHook(input, "SessionStart");
+function start(hook: HookInput, context: Context): string {
+  const { session_id, raw } = hook;
   const source = raw["source"];
   if (source === "compact") {
     const read = readGuardState(context.data, session_id);
@@ -149,6 +172,8 @@ function start(input: string, context: Context): string {
       hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: compactNote(read.state.task_id) },
     });
   }
+  // SessionStart does not say the mode, so it is unknown until the next event, not what it was before /clear.
+  rememberMode(hook, context, true);
   updateGuardState(context.data, session_id, () => {
     const isNew = source === "startup" || source === "clear";
     updateHistory(context.data, session_id, { start: typeof source === "string" ? source : "", checked: isNew });
@@ -181,10 +206,14 @@ function checkHistory(call: ToolCall, context: Context): string | null {
   // Claude Code writes in order, so with the current prompt everything before it is there. A subagent may have its own file.
   const isOwnFile = !isSubagent(call.raw) || basename(String(path)) === `${call.session_id}.jsonl`;
   if (transcript && transcript.length > 0 && isOwnFile && (call.prompt_id === "" || holdsPrompt(transcript, call.prompt_id))) {
-    updateGuardState(context.data, call.session_id, () => {
-      updateHistory(context.data, call.session_id, { checked: true });
-      return undefined;
-    });
+    try {
+      updateGuardState(context.data, call.session_id, () => {
+        updateHistory(context.data, call.session_id, { checked: true });
+        return undefined;
+      });
+    } catch {
+      // The next call reads the conversation again.
+    }
     return null;
   }
   return mayCarryQuestion(call, context) && call.own !== "task_release" ? UNCHECKED : null;
@@ -381,14 +410,14 @@ function handedOver(call: ToolCall, context: Context): void {
 
 /** The conversation can be resumed later, so whatever still limits it stays. */
 function end(sessionId: string, context: Context): void {
+  deletePermissionMode(context.data, sessionId);
   const read = readGuardState(context.data, sessionId);
   if (read.status !== "ok") return;
   // No lock: Claude Code gives this event little time, and the session is over.
   if (read.state.state === "task" || read.state.ended_prompt !== "") deleteGuardState(context.data, sessionId);
 }
 
-function stop(input: string, context: Context): void {
-  const { session_id, raw } = parseHook(input, "Stop");
+function stop({ session_id, raw }: HookInput, context: Context): void {
   // The turn that must end is the window's own, not that of a subagent or teammate.
   if (isSubagent(raw)) return;
   if (readGuardState(context.data, session_id).status !== "ok") return;

@@ -198,6 +198,71 @@ function historyFile(dataDir: string, sessionId: string): string {
 }
 
 /**
+ * The permission mode a session last reported, kept also when no task is open. It only tells ReachPath what the
+ * window is like: no limit reads it, and its name keeps it apart from the state files.
+ */
+interface ModeNote {
+  permission_mode: string;
+  host_pid: number;
+  updated_at: string;
+}
+
+const modeFile = (dataDir: string, sessionId: string) => guardFile(dataDir, sessionId).replace(/json$/, "mode");
+
+function readModeNote(path: string): ModeNote | null {
+  try {
+    const { permission_mode, host_pid, updated_at } = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    if (typeof permission_mode !== "string" || typeof host_pid !== "number" || typeof updated_at !== "string") return null;
+    return Number.isNaN(Date.parse(updated_at)) ? null : { permission_mode, host_pid, updated_at };
+  } catch {
+    return null;
+  }
+}
+
+/** Writes only what changed, unless the session `begins`, which makes it the newest of its process. */
+export function writePermissionMode(
+  dataDir: string,
+  sessionId: string,
+  now: { permissionMode: string; hostPid: number; begins?: boolean },
+): void {
+  const path = modeFile(dataDir, sessionId);
+  const before = now.begins ? null : readModeNote(path);
+  if (before?.permission_mode === now.permissionMode && before.host_pid === now.hostPid) return;
+  const note: ModeNote = { permission_mode: now.permissionMode, host_pid: now.hostPid, updated_at: new Date().toISOString() };
+  writeWhole(dataDir, path, note);
+}
+
+export function deletePermissionMode(dataDir: string, sessionId: string): void {
+  rmSync(modeFile(dataDir, sessionId), { force: true });
+}
+
+/**
+ * The permission mode of the window an MCP server belongs to, with or without a task: the last one reported by the
+ * newest session of its Claude Code process, or "unknown". A mode switched while the window is idle shows only at
+ * its next hook, so the mode at task_accept must still be checked by itself.
+ */
+export function latestPermissionMode(dataDir: string, ppid: number = process.ppid): string {
+  let names: string[];
+  try {
+    names = readdirSync(guardDir(dataDir));
+  } catch {
+    return "unknown";
+  }
+  let latest = Number.NEGATIVE_INFINITY;
+  let mode = "unknown";
+  for (const name of names) {
+    if (!name.endsWith(".mode")) continue;
+    const note = readModeNote(join(guardDir(dataDir), name));
+    if (note === null || ppid <= 0 || note.host_pid !== ppid) continue;
+    const at = Date.parse(note.updated_at);
+    if (at > latest) mode = note.permission_mode;
+    else if (at === latest && mode !== note.permission_mode) mode = "unknown";
+    latest = Math.max(latest, at);
+  }
+  return mode;
+}
+
+/**
  * Deletes what windows closed long ago left behind. Call it when the MCP server starts.
  * A file that limits something, or cannot be read, stays whatever its age: its conversation can still be resumed.
  */

@@ -92,7 +92,7 @@ describe("at the same time", () => {
     const through = ids.filter((_, index) => results[index]?.code === 0 && results[index]?.stdout === "");
     expect(through).toHaveLength(1);
     expect(w.read()).toMatchObject({ status: "ok", state: { state: "accepting", task_id: through[0] } });
-    expect(readdirSync(join(w.data, "guard"))).toEqual([`${w.session}.json`]);
+    expect(readdirSync(join(w.data, "guard"))).toEqual([`${w.session}.json`, `${w.session}.mode`]);
   });
   it("a failed call never frees the question another call brought", async () => {
     for (let round = 0; round < 8; round += 1) {
@@ -126,7 +126,7 @@ describe("hooks.json", () => {
   });
   it("starts without a shell and names only subcommands that exist", async () => {
     const names = Object.values(hooks).flatMap((groups) => (groups as { hooks: { args: string[]; command: string }[] }[]).flatMap((group) => group.hooks));
-    expect(names.map((entry) => entry.args[1])).toEqual(["start", "pre", "post", "post-failure", "permission", "stop", "end"]);
+    expect(names.map((entry) => entry.args[1])).toEqual(["start", "prompt", "pre", "post", "post-failure", "permission", "stop", "end"]);
     expect(names.every((entry) => entry.command === "node" && entry.args.length === 2)).toBe(true);
     for (const entry of names) expect((await hook(String(entry.args[1]), "{")).code).toBe(entry.args[1] === "pre" ? 2 : 1);
   });

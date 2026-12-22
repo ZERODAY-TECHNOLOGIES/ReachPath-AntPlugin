@@ -47,7 +47,7 @@ describe("pre blocks when it cannot decide", () => {
 });
 
 describe("the other events fail without a word about paths or content", () => {
-  it.each(["start", "post", "post-failure", "permission", "stop", "end"])("%s", (command) => {
+  it.each(["start", "prompt", "post", "post-failure", "permission", "stop", "end"])("%s", (command) => {
     const outcome = w.run(command, "{ private");
     expect(outcome.code).toBe(1);
     expect(outcome.stdout).toBe("");

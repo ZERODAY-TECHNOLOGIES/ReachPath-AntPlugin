@@ -5,6 +5,11 @@
         { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/guard.mjs", "start"], "timeout": 5 }
       ] }
     ],
+    "UserPromptSubmit": [
+      { "hooks": [
+        { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/guard.mjs", "prompt"], "timeout": 5 }
+      ] }
+    ],
     "PreToolUse": [
       { "matcher": "*", "hooks": [
         { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/guard.mjs", "pre"], "timeout": 5, "onFailure": "block" }

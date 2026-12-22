@@ -107,7 +107,7 @@ export class Window {
   }
 
   start(source: string): GuardOutcome {
-    return this.run("start", this.body("SessionStart", { source, prompt_id: undefined }));
+    return this.run("start", this.body("SessionStart", { source, prompt_id: undefined, permission_mode: undefined }));
   }
   /** The turn stops and the person writes again. */
   nextPrompt(prompt = `${this.prompt_id}-next`): void {

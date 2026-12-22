@@ -1,4 +1,4 @@
-// Entry point of the hooks: node guard.mjs <start|pre|post|post-failure|permission|stop|end>, with the hook input on stdin.
+// Entry point of the hooks: node guard.mjs <start|prompt|pre|post|post-failure|permission|stop|end>, with the hook input on stdin.
 // It opens no network connection and does not read the computer key that Claude Code puts in its environment.
 import { runGuard } from "./guard/run.ts";
 
