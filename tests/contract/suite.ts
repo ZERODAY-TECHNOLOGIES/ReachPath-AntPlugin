@@ -70,7 +70,7 @@ export function contractSuite(name: string, open: () => Promise<ContractTarget>)
     });
 
     async function openWindow(
-      options: { state?: SessionState; organizationId?: string; permissionMode?: PermissionMode; readRoots?: string[] } = {},
+      options: { state?: SessionState; organizationId?: string; permissionMode?: PermissionMode | null; readRoots?: string[] } = {},
     ): Promise<Window> {
       const organizationId = options.organizationId ?? (await adapter.createOrganization()).id;
       const owner = await adapter.createPerson({ organizationId, name: "Robin" });
@@ -86,10 +86,9 @@ export function contractSuite(name: string, open: () => Promise<ContractTarget>)
         return client;
       };
       const client = await start();
-      await adapter.configureSession(sessionId, {
-        permissionMode: options.permissionMode ?? "default",
-        readRoots: options.readRoots ?? ["docs"],
-      });
+      await adapter.configureSession(sessionId, { readRoots: options.readRoots ?? ["docs"] });
+      const { permissionMode = "default" } = options;
+      if (permissionMode !== null) expect((await client.heartbeat(null, false, permissionMode)).status).toBe(204);
       const state = options.state ?? "connected";
       if (state !== "pending_owner") await adapter.setSessionState(sessionId, state);
       return { organizationId, owner, computerId: computer.id, key: computer.key, sessionId, projectRef, client, another: start };
@@ -280,7 +279,7 @@ export function contractSuite(name: string, open: () => Promise<ContractTarget>)
         const task = await give(window);
         const body = { instance_id: second.instanceId, permission_mode: "default" };
         expectError(await window.client.call("POST", paths.accept(task.id), { body }), "invalid");
-        const beat = { active_task_id: null, waiting_in_window: false };
+        const beat = { active_task_id: null, waiting_in_window: false, permission_mode: "default" };
         expectError(await window.client.call("POST", paths.heartbeat(second.instanceId ?? ""), { body: beat }), "invalid");
       });
     });
@@ -444,7 +443,17 @@ export function contractSuite(name: string, open: () => Promise<ContractTarget>)
         const second = await window.another();
         const first = await running(window);
         const next = await give(window);
-        for (const client of [window.client, second]) expectError(await client.accept(next.id), "task_taken");
+        for (const client of [window.client, second]) {
+          const reply = await client.accept(next.id);
+          expectError(reply, "window_busy");
+          expect(reply.body).toEqual({
+            error: {
+              code: "window_busy",
+              message: "This window is already working on another task. Finish or release it first.",
+            },
+          });
+        }
+        expectError(await second.accept(first), "task_taken");
         expect(await stateOf(next.id)).toBe("queued");
         await window.client.finish(first);
         expect((await second.accept(next.id)).status).toBe(200);
@@ -491,6 +500,78 @@ export function contractSuite(name: string, open: () => Promise<ContractTarget>)
         await adapter.approveTask(task.id, window.owner.id);
         const accepted = AcceptResponse.parse((await window.client.accept(task.id)).body);
         expect(accepted.source).toEqual({ type: "email", label: "Email from a customer" });
+      });
+    });
+
+    describe("the permission mode a window reports", () => {
+      const ask = async (window: Window, requestedBy: string) => {
+        const task = await give(window, { requestedBy });
+        await adapter.cancelTask(task.id, window.owner.id, "");
+        return task.state;
+      };
+
+      it("lets a colleague's first direct task through once a safe mode was reported", async () => {
+        const window = await openWindow({ permissionMode: null });
+        const { person } = await colleague(window, "direct");
+        expect(await ask(window, person.id)).toBe("pending_approval");
+        await window.client.heartbeat(null, false, "default");
+        const task = await give(window, { requestedBy: person.id });
+        expect(task.state).toBe("queued");
+        expect((await list(window.client)).map(({ id }) => id)).toEqual([task.id]);
+      });
+
+      it("follows the newest report, whichever instance or request it came with", async () => {
+        const window = await openWindow({ permissionMode: "acceptEdits" });
+        const second = await window.another();
+        const { person } = await colleague(window, "direct");
+        expect(await ask(window, person.id)).toBe("queued");
+        await second.heartbeat(null, false, "bypassPermissions");
+        expect(await ask(window, person.id)).toBe("pending_approval");
+        await window.client.heartbeat(null, false, "plan");
+        expect(await ask(window, person.id)).toBe("queued");
+        await window.client.heartbeat(null, false, "unknown");
+        expect(await ask(window, person.id)).toBe("pending_approval");
+        const own = await give(window);
+        await window.client.accept(own.id, "default");
+        await window.client.finish(own.id);
+        expect(await ask(window, person.id)).toBe("queued");
+      });
+
+      it("does not take a mode from a late copy of an earlier heartbeat", async () => {
+        const window = await openWindow({ permissionMode: null });
+        const { person } = await colleague(window, "direct");
+        const idempotencyKey = ulid();
+        await window.client.heartbeat(null, false, "default", { idempotencyKey });
+        await window.client.heartbeat(null, false, "bypassPermissions");
+        await window.client.heartbeat(null, false, "default", { idempotencyKey });
+        expect(await ask(window, person.id)).toBe("pending_approval");
+      });
+
+      it("counts an old report as unknown", async (context) => {
+        const window = await openWindow();
+        const { person } = await colleague(window, "direct");
+        await advance(context, TIMING.permissionModeSeconds - 5);
+        expect(await ask(window, person.id)).toBe("queued");
+        await advance(context, 5);
+        expect(await ask(window, person.id)).toBe("pending_approval");
+        await window.client.heartbeat();
+        expect(await ask(window, person.id)).toBe("queued");
+      });
+
+      it("still checks the mode at accept, after a safe report", async () => {
+        const window = await openWindow();
+        const { person } = await colleague(window, "direct");
+        const task = await give(window, { requestedBy: person.id });
+        expect(task.state).toBe("queued");
+        expectError(await window.client.accept(task.id, "bypassPermissions"), "needs_owner_approval");
+      });
+
+      it("refuses a heartbeat without a mode or with one it does not know", async () => {
+        const window = await openWindow();
+        const path = paths.heartbeat(window.client.instanceId ?? "");
+        const body = { active_task_id: null, waiting_in_window: false };
+        expectError(await window.client.call("POST", path, { body }), "invalid");
+        expectError(await window.client.heartbeat(null, false, "everything"), "invalid");
       });
     });
 

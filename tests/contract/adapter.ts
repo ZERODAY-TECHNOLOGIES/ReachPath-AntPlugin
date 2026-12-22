@@ -1,6 +1,5 @@
 import type {
   GrantLevel,
-  PermissionMode,
   Person,
   SessionState,
   SourceType,
@@ -61,11 +60,7 @@ export interface ContractAdapter {
   revokeComputer(computerId: string): Awaitable<void>;
 
   setSessionState(sessionId: string, state: SessionState): Awaitable<void>;
-  /** `permissionMode` is the last mode the application knows for the window. */
-  configureSession(
-    sessionId: string,
-    settings: { readRoots?: string[]; permissionMode?: PermissionMode },
-  ): Awaitable<void>;
+  configureSession(sessionId: string, settings: { readRoots: string[] }): Awaitable<void>;
 
   createGrant(input: {
     sessionId: string;

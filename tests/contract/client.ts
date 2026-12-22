@@ -94,8 +94,8 @@ export class Client {
     return this.call("POST", paths.finish(taskId), { body, ...options });
   }
 
-  heartbeat(activeTaskId: string | null = null, waiting = false, options: CallOptions = {}): Promise<Reply> {
-    const body = { active_task_id: activeTaskId, waiting_in_window: waiting };
+  heartbeat(activeTaskId: string | null = null, waiting = false, permissionMode = "default", options: CallOptions = {}): Promise<Reply> {
+    const body = { active_task_id: activeTaskId, waiting_in_window: waiting, permission_mode: permissionMode };
     return this.call("POST", paths.heartbeat(this.instanceId ?? ""), { body, ...options });
   }
 

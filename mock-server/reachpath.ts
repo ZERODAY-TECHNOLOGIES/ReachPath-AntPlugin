@@ -57,8 +57,8 @@ export interface Session {
   name: string;
   state: SessionState;
   readRoots: string[];
-  /** The last mode reported for this window. */
-  permissionMode: PermissionMode;
+  /** The newest mode reported for this window. */
+  modeReport: { mode: PermissionMode; at: number } | null;
   grants: Grant[];
   events: StoredEvent[];
 }
@@ -254,7 +254,7 @@ export class ReachPath {
       name: request.project_name,
       state: "pending_owner",
       readRoots: [],
-      permissionMode: "unknown",
+      modeReport: null,
       grants: [],
       events: [],
     };
@@ -265,6 +265,7 @@ export class ReachPath {
   heartbeat(instance: Instance, request: HeartbeatRequest): void {
     const task = request.active_task_id === null ? undefined : this.taskIn(instance.session, request.active_task_id);
     instance.lastHeartbeatAt = this.now();
+    this.reportMode(instance.session, request.permission_mode);
     // A task that ended meanwhile is not an error: its event may still be on the way.
     if (!task || task.instance?.id !== instance.id || !isActive(task.state)) return;
     task.leaseUntil = this.now() + TIMING.leaseSeconds * 1000;
@@ -306,7 +307,7 @@ export class ReachPath {
 
   accept(instance: Instance, task: Task, request: AcceptRequest): AcceptResponse {
     const { session } = instance;
-    session.permissionMode = request.permission_mode;
+    this.reportMode(session, request.permission_mode);
     if (task.state === "expired") throw new ApiError("task_expired");
     if (isClosed(task.state)) throw new ApiError("task_closed");
     if (task.state === "pending_approval") throw new ApiError("needs_owner_approval");
@@ -324,7 +325,7 @@ export class ReachPath {
     }
     for (const other of this.tasks.values()) {
       if (other.session === session && isActive(other.state)) {
-        throw new ApiError("task_taken", "This window is already working on another task. Finish or release it first.");
+        throw new ApiError("window_busy");
       }
     }
     this.move(task, "accept");
@@ -418,6 +419,17 @@ export class ReachPath {
         requested_by: publicPerson(task.requestedBy),
       });
     }
+  }
+
+  private reportMode(session: Session, mode: PermissionMode): void {
+    session.modeReport = { mode, at: this.now() };
+  }
+
+  /** An old report says nothing about now. */
+  private modeOf(session: Session): PermissionMode {
+    const { modeReport } = session;
+    const recent = modeReport && this.now() - modeReport.at < TIMING.permissionModeSeconds * 1000;
+    return recent ? modeReport.mode : "unknown";
   }
 
   private modeNeedsOwner(task: Task, mode: PermissionMode): boolean {
@@ -548,10 +560,11 @@ export class ReachPath {
     this.publish(session, "session.changed", { session_state: state });
   }
 
+  /** `permissionMode` counts as a report made now, for tests without a running plugin. */
   configureSession(sessionId: string, settings: { readRoots?: string[]; permissionMode?: PermissionMode }): void {
     const session = find(this.sessions, sessionId, "session");
     if (settings.readRoots) session.readRoots = [...settings.readRoots];
-    if (settings.permissionMode) session.permissionMode = settings.permissionMode;
+    if (settings.permissionMode) this.reportMode(session, settings.permissionMode);
   }
 
   createGrant(input: { sessionId: string; personId: string; level: GrantLevel; expiresInSeconds?: number }): { id: string } {
@@ -611,7 +624,7 @@ export class ReachPath {
     const allowedByLevel =
       input.kind === "question" ||
       level === "owner" ||
-      (level === "direct" && !UNATTENDED.includes(session.permissionMode));
+      (level === "direct" && !UNATTENDED.includes(this.modeOf(session)));
     const typed = input.typedByPerson ?? true;
     const task: Task = {
       id: this.newId(),
@@ -731,7 +744,7 @@ export class ReachPath {
       name: session.name,
       state: session.state,
       ownerId: session.computer.owner.id,
-      permissionMode: session.permissionMode,
+      permissionMode: this.modeOf(session),
       online: open.some((instance) => this.now() - instance.lastHeartbeatAt < TIMING.offlineSeconds * 1000),
       instances: open.map(({ id, client, channel }) => ({ id, client, channel })),
     };
