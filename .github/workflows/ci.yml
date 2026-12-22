@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # Work happens on claude/ branches; Windows and macOS are only ever tested here.
+    branches: [main, 'claude/**']
   pull_request:
 
 permissions:
