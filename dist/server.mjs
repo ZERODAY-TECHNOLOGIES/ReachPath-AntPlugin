@@ -2145,11 +2145,11 @@ var require_validate = __commonJS({
           throw new Error(`Invalid JSON-pointer: ${$data}`);
         jsonPointer = $data, data = names_1.default.rootData;
       } else {
-        let matches = RELATIVE_JSON_POINTER.exec($data);
-        if (!matches)
+        let matches2 = RELATIVE_JSON_POINTER.exec($data);
+        if (!matches2)
           throw new Error(`Invalid JSON-pointer: ${$data}`);
-        let up = +matches[1];
-        if (jsonPointer = matches[2], jsonPointer === "#") {
+        let up = +matches2[1];
+        if (jsonPointer = matches2[2], jsonPointer === "#") {
           if (up >= dataLevel)
             throw new Error(errorMsg("property/index", up));
           return dataPathArr[dataLevel - up];
@@ -2789,10 +2789,10 @@ var require_schemes = __commonJS({
     function urnParse(urnComponent, options) {
       if (!urnComponent.path)
         return urnComponent.error = "URN can not be parsed", urnComponent;
-      let matches = urnComponent.path.match(URN_REG);
-      if (matches && matches[0] === urnComponent.path) {
+      let matches2 = urnComponent.path.match(URN_REG);
+      if (matches2 && matches2[0] === urnComponent.path) {
         let scheme = options.scheme || urnComponent.scheme || "urn";
-        urnComponent.nid = matches[1].toLowerCase(), urnComponent.nss = matches[2];
+        urnComponent.nid = matches2[1].toLowerCase(), urnComponent.nss = matches2[2];
         let urnScheme = `${scheme}:${options.nid || urnComponent.nid}`, schemeHandler = getSchemeHandler(urnScheme);
         urnComponent.path = void 0, schemeHandler && (urnComponent = schemeHandler.parse(urnComponent, options));
       } else
@@ -2995,8 +2995,8 @@ var require_fast_uri = __commonJS({
       return component.query !== void 0 && uriTokens.push("?", encodeQuery(component.query)), component.fragment !== void 0 && uriTokens.push("#", encodeFragment(component.fragment)), uriTokens.join("");
     }
     var URI_PARSE = /^(?:([^#/:?]+):)?(?:\/\/((?:([^#/?@]*)@)?(\[[^#/?\]]+\]|[^#/:?]*)(?::(\d*))?))?([^#?]*)(?:\?([^#]*))?(?:#((?:.|[\n\r])*))?/u, AUTHORITY_PREFIX = /^(?:[^#/:?]+:)?\/\/([^/?#]*)/, AUTHORITY_INTRODUCER_REGION = /^(?:[^#/:?]+:)?([/\\\t\n\r]*)/;
-    function getParseError(parsed, matches) {
-      if (matches[2] !== void 0 && parsed.path && parsed.path[0] !== "/")
+    function getParseError(parsed, matches2) {
+      if (matches2[2] !== void 0 && parsed.path && parsed.path[0] !== "/")
         return 'URI path must start with "/" when authority is present.';
       if (typeof parsed.port == "number" && (parsed.port < 0 || parsed.port > 65535))
         return "URI port is malformed.";
@@ -3014,9 +3014,9 @@ var require_fast_uri = __commonJS({
     function isIPLiteral(host) {
       return host[0] === "[" && host[host.length - 1] === "]";
     }
-    function hasMalformedComponentPercentEncoding(matches) {
-      let host = matches[4];
-      return hasMalformedPercentEncoding(matches[3]) || host !== void 0 && !isIPLiteral(host) && hasMalformedPercentEncoding(host) || hasMalformedPercentEncoding(matches[6]) || hasMalformedPercentEncoding(matches[7]) || hasMalformedPercentEncoding(matches[8]);
+    function hasMalformedComponentPercentEncoding(matches2) {
+      let host = matches2[4];
+      return hasMalformedPercentEncoding(matches2[3]) || host !== void 0 && !isIPLiteral(host) && hasMalformedPercentEncoding(host) || hasMalformedPercentEncoding(matches2[6]) || hasMalformedPercentEncoding(matches2[7]) || hasMalformedPercentEncoding(matches2[8]);
     }
     function canonicalizeHost(parsed, options, schemeHandler, isIP) {
       if (hasForbiddenDomainHost(parsed, options, schemeHandler, isIP))
@@ -3058,10 +3058,10 @@ var require_fast_uri = __commonJS({
         let region = introducerMatch[1], normalizedRegion = region.replace(/[\t\n\r]/g, "");
         normalizedRegion.length >= 2 && (normalizedRegion.slice(0, 2) !== "//" ? (parsed.error = parsed.error || "URI authority must not contain a literal backslash.", malformedAuthorityOrPort = !0) : region.length !== normalizedRegion.length && (parsed.error = parsed.error || "URI authority introducer must not contain whitespace.", malformedAuthorityOrPort = !0));
       }
-      let matches = uri.match(URI_PARSE);
-      if (matches) {
-        parsed.scheme = matches[1], parsed.userinfo = matches[3], parsed.host = matches[4], parsed.port = parseInt(matches[5], 10), parsed.path = matches[6] || "", parsed.query = matches[7], parsed.fragment = matches[8], parsed.scheme !== void 0 && (VALID_SCHEME.test(parsed.scheme) ? parsed.scheme = parsed.scheme.toLowerCase() : (parsed.error = parsed.error || MALFORMED_SCHEME_ERROR, malformedScheme = !0)), malformedPercentEncoding = hasMalformedComponentPercentEncoding(matches), malformedPercentEncoding && (parsed.error = parsed.error || "URI contains malformed percent-encoding."), isNaN(parsed.port) && (parsed.port = matches[5]);
-        let parseError = getParseError(parsed, matches);
+      let matches2 = uri.match(URI_PARSE);
+      if (matches2) {
+        parsed.scheme = matches2[1], parsed.userinfo = matches2[3], parsed.host = matches2[4], parsed.port = parseInt(matches2[5], 10), parsed.path = matches2[6] || "", parsed.query = matches2[7], parsed.fragment = matches2[8], parsed.scheme !== void 0 && (VALID_SCHEME.test(parsed.scheme) ? parsed.scheme = parsed.scheme.toLowerCase() : (parsed.error = parsed.error || MALFORMED_SCHEME_ERROR, malformedScheme = !0)), malformedPercentEncoding = hasMalformedComponentPercentEncoding(matches2), malformedPercentEncoding && (parsed.error = parsed.error || "URI contains malformed percent-encoding."), isNaN(parsed.port) && (parsed.port = matches2[5]);
+        let parseError = getParseError(parsed, matches2);
         if (parseError !== void 0 && (parsed.error = parsed.error || parseError, malformedAuthorityOrPort = !0), parsed.host)
           if (isIPv4(parsed.host) === !1) {
             let bracketedIPLiteral = isIPLiteral(parsed.host), hasIPLiteralBracket = parsed.host.indexOf("[") !== -1 || parsed.host.indexOf("]") !== -1, ipv6result = normalizeIPv6(parsed.host);
@@ -5252,10 +5252,10 @@ var require_formats = __commonJS({
     }
     var DATE = /^(\d\d\d\d)-(\d\d)-(\d\d)$/, DAYS = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     function date5(str) {
-      let matches = DATE.exec(str);
-      if (!matches)
+      let matches2 = DATE.exec(str);
+      if (!matches2)
         return !1;
-      let year = +matches[1], month = +matches[2], day = +matches[3];
+      let year = +matches2[1], month = +matches2[2], day = +matches2[3];
       return month >= 1 && month <= 12 && day >= 1 && day <= (month === 2 && isLeapYear(year) ? 29 : DAYS[month]);
     }
     function compareDate(d1, d2) {
@@ -5265,10 +5265,10 @@ var require_formats = __commonJS({
     var TIME = /^(\d\d):(\d\d):(\d\d(?:\.\d+)?)(z|([+-])(\d\d)(?::?(\d\d))?)?$/i;
     function getTime(strictTimeZone) {
       return function(str) {
-        let matches = TIME.exec(str);
-        if (!matches)
+        let matches2 = TIME.exec(str);
+        if (!matches2)
           return !1;
-        let hr = +matches[1], min = +matches[2], sec = +matches[3], tz = matches[4], tzSign = matches[5] === "-" ? -1 : 1, tzH = +(matches[6] || 0), tzM = +(matches[7] || 0);
+        let hr = +matches2[1], min = +matches2[2], sec = +matches2[3], tz = matches2[4], tzSign = matches2[5] === "-" ? -1 : 1, tzH = +(matches2[6] || 0), tzM = +(matches2[7] || 0);
         if (tzH > 23 || tzM > 59 || strictTimeZone && !tz)
           return !1;
         if (hr <= 23 && min <= 59 && sec < 60)
@@ -8033,10 +8033,10 @@ var $ZodUnion = /* @__PURE__ */ $constructor("$ZodUnion", (inst, def) => {
   };
 });
 function handleExclusiveUnionResults(results, final, inst, ctx) {
-  let matches = [];
+  let matches2 = [];
   for (let i = 0; i < results.length; i++)
-    results[i].issues.length === 0 && matches.push(i);
-  return matches.length === 1 ? (final.value = results[matches[0]].value, final) : (matches.length === 0 ? final.issues.push({
+    results[i].issues.length === 0 && matches2.push(i);
+  return matches2.length === 1 ? (final.value = results[matches2[0]].value, final) : (matches2.length === 0 ? final.issues.push({
     code: "invalid_union",
     input: final.value,
     inst,
@@ -8047,7 +8047,7 @@ function handleExclusiveUnionResults(results, final, inst, ctx) {
     inst,
     errors: [],
     inclusive: !1,
-    matches
+    matches: matches2
   }), final);
 }
 var $ZodXor = /* @__PURE__ */ $constructor("$ZodXor", (inst, def) => {
@@ -20349,16 +20349,16 @@ function checkArrayGuards(arraySchema, guards) {
         }
       }
       if (guards.containsSchema) {
-        let minContains = guards.minContains ?? 1, ceiling = guards.maxContains !== void 0 ? guards.maxContains + 1 : Number.POSITIVE_INFINITY, matches = 0;
+        let minContains = guards.minContains ?? 1, ceiling = guards.maxContains !== void 0 ? guards.maxContains + 1 : Number.POSITIVE_INFINITY, matches2 = 0;
         for (let item of items)
-          if (guards.containsSchema.safeParse(item).success && ++matches >= ceiling)
+          if (guards.containsSchema.safeParse(item).success && ++matches2 >= ceiling)
             break;
-        matches < minContains && payload.issues.push({
+        matches2 < minContains && payload.issues.push({
           code: "custom",
-          message: `Array must contain at least ${minContains} matching ${plural(minContains)}; found ${matches}`,
+          message: `Array must contain at least ${minContains} matching ${plural(minContains)}; found ${matches2}`,
           input: items,
           continue: !0
-        }), guards.maxContains !== void 0 && matches > guards.maxContains && payload.issues.push({
+        }), guards.maxContains !== void 0 && matches2 > guards.maxContains && payload.issues.push({
           code: "custom",
           message: `Array must contain at most ${guards.maxContains} matching ${plural(guards.maxContains)}`,
           input: items,
@@ -23665,21 +23665,22 @@ var SessionState = external_exports.enum(["pending_owner", "connected", "ignored
 
 // src/redact.ts
 var MASK = "[redacted]", patterns = [
-  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g, MASK],
-  [/\brpc_[A-Za-z0-9_-]{20,}/g, MASK],
-  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, MASK],
-  [/\bsk-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}/g, MASK],
-  [/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}/g, MASK],
-  [/\bgh[pousr]_[A-Za-z0-9]{30,}/g, MASK],
-  [/\bgithub_pat_[A-Za-z0-9_]{30,}/g, MASK],
-  [/\bglpat-[A-Za-z0-9_-]{20,}/g, MASK],
-  [/\bnpm_[A-Za-z0-9]{30,}/g, MASK],
-  [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, MASK],
-  [/\bAIza[A-Za-z0-9_-]{35}/g, MASK],
-  [/\bxox[abeoprs]-[A-Za-z0-9-]{10,}/g, MASK],
-  [/\b[A-Za-z0-9]{70,}AZDO[A-Za-z0-9]{4}\b/g, MASK],
-  [/\b(Bearer\s+)(?!\[redacted\])[A-Za-z0-9._~+/-]{20,}=*/gi, `$1${MASK}`],
-  [/\b((?:AccountKey|SharedAccessKey)=)[A-Za-z0-9+/]{20,}=*/gi, `$1${MASK}`]
+  [/-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g, MASK],
+  // Our own keys count wherever they appear, even glued to other text.
+  [/rpc_[A-Za-z0-9_-]{20,}/g, MASK],
+  [/(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,1000}\.[A-Za-z0-9_-]{8,4000}\.[A-Za-z0-9_-]{8,}/g, MASK],
+  [/(?<![A-Za-z0-9])sk-(?=[A-Za-z0-9_-]{0,200}\d)[A-Za-z0-9_-]{20,}/g, MASK],
+  [/(?<![A-Za-z0-9])(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}/g, MASK],
+  [/gh[pousr]_[A-Za-z0-9]{30,}/g, MASK],
+  [/github_pat_[A-Za-z0-9_]{30,}/g, MASK],
+  [/glpat-[A-Za-z0-9_-]{20,}/g, MASK],
+  [/(?<![A-Za-z0-9])npm_[A-Za-z0-9]{30,}/g, MASK],
+  [/(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g, MASK],
+  [/(?<![A-Za-z0-9])AIza[A-Za-z0-9_-]{35}/g, MASK],
+  [/(?<![A-Za-z0-9])xox[abeoprs]-[A-Za-z0-9-]{10,}/g, MASK],
+  [/(?<![A-Za-z0-9])[A-Za-z0-9]{70,100}AZDO[A-Za-z0-9]{4}(?![A-Za-z0-9])/g, MASK],
+  [/(?<![A-Za-z0-9])(Bearer\s{1,10})(?!\[redacted\])[A-Za-z0-9._~+/-]{20,}=*/gi, `$1${MASK}`],
+  [/((?:AccountKey|SharedAccessKey)=)[A-Za-z0-9+/]{20,}=*/gi, `$1${MASK}`]
 ];
 function redact(text, exact = []) {
   let out = text;
@@ -24065,8 +24066,8 @@ function readGuardState(dataDir, sessionId) {
   if (typeof value != "object" || value === null || Array.isArray(value)) return { status: "unreadable", reason: "corrupt" };
   let raw = value;
   if (raw.v !== GUARD_VERSION) return { status: "unreadable", reason: "version" };
-  let { state, task_id, read_roots, permission_mode, updated_at, waiting = !1, host_pid = 0, ended_prompt = "" } = raw;
-  return !STATES.some((name) => name === state) || typeof task_id != "string" || !Array.isArray(read_roots) || !read_roots.every((root) => typeof root == "string") || typeof permission_mode != "string" || typeof updated_at != "string" || typeof waiting != "boolean" || typeof host_pid != "number" || typeof ended_prompt != "string" ? { status: "unreadable", reason: "corrupt" } : {
+  let { state, task_id, read_roots, permission_mode, updated_at, waiting = !1, host_pid = 0, ended_prompt = "", accept_calls = [] } = raw;
+  return !STATES.some((name) => name === state) || typeof task_id != "string" || !isTextList(read_roots) || !isTextList(accept_calls) || typeof permission_mode != "string" || typeof updated_at != "string" || typeof waiting != "boolean" || typeof host_pid != "number" || typeof ended_prompt != "string" ? { status: "unreadable", reason: "corrupt" } : {
     status: "ok",
     state: {
       v: GUARD_VERSION,
@@ -24077,9 +24078,24 @@ function readGuardState(dataDir, sessionId) {
       updated_at,
       waiting,
       host_pid,
-      ended_prompt
+      ended_prompt,
+      accept_calls
     }
   };
+}
+function listGuardStates(dataDir) {
+  let names;
+  try {
+    names = readdirSync(guardDir(dataDir));
+  } catch {
+    return [];
+  }
+  return names.flatMap((name) => {
+    let sessionId = name.endsWith(".json") ? name.slice(0, -5) : "";
+    if (!isSessionId(sessionId)) return [];
+    let read = readGuardState(dataDir, sessionId);
+    return read.status === "ok" ? [{ sessionId, state: read.state }] : [];
+  });
 }
 function cleanupGuardStates(dataDir, now = Date.now()) {
   let names;
@@ -24090,8 +24106,12 @@ function cleanupGuardStates(dataDir, now = Date.now()) {
   }
   let removed = 0;
   for (let name of names) {
-    let path = join2(guardDir(dataDir), name);
+    let path = join2(guardDir(dataDir), name), sessionId = name.endsWith(".json") ? name.slice(0, -5) : "";
     try {
+      if (isSessionId(sessionId)) {
+        let read = readGuardState(dataDir, sessionId);
+        if (read.status !== "ok" || read.state.state !== "task") continue;
+      }
       if (now - statSync(path).mtimeMs <= MAX_AGE_MS) continue;
       rmSync(path, { force: !0 }), removed += 1;
     } catch {
@@ -24100,21 +24120,11 @@ function cleanupGuardStates(dataDir, now = Date.now()) {
   return removed;
 }
 function findGuardSession(dataDir, options = {}) {
-  let env = options.env ?? process.env, ppid = options.ppid ?? process.ppid, names;
-  try {
-    names = readdirSync(guardDir(dataDir));
-  } catch {
-    return null;
-  }
-  let found = [];
-  for (let name of names) {
-    let sessionId = name.endsWith(".json") ? name.slice(0, -5) : "";
-    if (!isSessionId(sessionId)) continue;
-    let read = readGuardState(dataDir, sessionId);
-    read.status === "ok" && (options.taskId !== void 0 && read.state.task_id !== options.taskId || found.push({ sessionId, state: read.state }));
-  }
-  let own2 = found.find((entry) => entry.sessionId === env.CLAUDE_CODE_SESSION_ID);
+  let env = options.env ?? process.env, ppid = options.ppid ?? process.ppid, found = listGuardStates(dataDir).filter(({ state }) => options.taskId === void 0 || state.task_id === options.taskId), own2 = found.find((entry) => entry.sessionId === env.CLAUDE_CODE_SESSION_ID);
   return own2 || (found.filter((entry) => entry.state.host_pid === ppid).sort((a, b) => a.state.updated_at < b.state.updated_at ? 1 : -1)[0] ?? null);
+}
+function isTextList(value) {
+  return Array.isArray(value) && value.every((item) => typeof item == "string");
 }
 function codeOf(error62) {
   return error62?.code;
@@ -24187,6 +24197,66 @@ import { createHash } from "node:crypto";
 import { closeSync as closeSync3, openSync as openSync3, readdirSync as readdirSync3, readSync } from "node:fs";
 import { basename as basename2, isAbsolute, join as join3, relative, resolve, sep, win32 as win322 } from "node:path";
 
+// src/glob.ts
+function compileGlob(pattern) {
+  let alternatives = expandBraces(pattern.toLowerCase());
+  if (!alternatives) return null;
+  let compiled = alternatives.map((one) => tokenize(one.includes("/") ? one.replace(/^\.\//, "") : `**/${one}`));
+  return (name) => {
+    let text = name.toLowerCase();
+    return compiled.some((tokens) => matches(tokens, text));
+  };
+}
+function expandBraces(pattern) {
+  let done = [], todo = [pattern];
+  for (; todo.length; ) {
+    let next = todo.pop(), group = /\{([^{}]*,[^{}]*)\}/.exec(next);
+    if (!group) done.push(next);
+    else {
+      let [whole, inside] = group;
+      for (let option of inside.split(",")) todo.push(next.slice(0, group.index) + option + next.slice(group.index + whole.length));
+    }
+    if (done.length + todo.length > 64) return null;
+  }
+  return done;
+}
+function tokenize(glob) {
+  let tokens = [];
+  for (let i = 0; i < glob.length; )
+    if (glob.startsWith("**/", i))
+      tokens.push("folders", "in folder"), i += 3;
+    else if (glob.startsWith("**", i))
+      tokens.push("any"), i += 2;
+    else {
+      let char = glob[i];
+      tokens.push(char === "*" ? "star" : char === "?" ? "one" : { char }), i += 1;
+    }
+  return tokens;
+}
+function matches(tokens, name) {
+  let current = new Uint8Array(tokens.length + 1), enter = (at, set2) => {
+    for (let i = at; !set2[i]; ) {
+      set2[i] = 1;
+      let token = tokens[i];
+      if (token === "star" || token === "any") i += 1;
+      else if (token === "folders") i += 2;
+      else return;
+    }
+  };
+  enter(0, current);
+  for (let char of name) {
+    let next = new Uint8Array(tokens.length + 1), alive = !1;
+    for (let i = 0; i < tokens.length; i++) {
+      if (!current[i]) continue;
+      let token = tokens[i], to = -1;
+      token === "any" ? to = i : token === "star" ? to = char === "/" ? -1 : i : token === "one" || token === "folders" ? to = char === "/" ? -1 : i + 1 : token === "in folder" ? to = char === "/" ? i - 1 : i : token.char === char && (to = i + 1), !(to < 0) && (enter(to, next), alive = !0);
+    }
+    if (!alive) return !1;
+    current = next;
+  }
+  return current[tokens.length] === 1;
+}
+
 // src/paths.ts
 import { closeSync as closeSync2, constants, fstatSync, lstatSync, openSync as openSync2, readdirSync as readdirSync2, realpathSync as realpathSync2 } from "node:fs";
 import { posix, win32 } from "node:path";
@@ -24201,7 +24271,11 @@ function checkPath(input2, options) {
   } catch {
     return refuse("missing");
   }
-  return /^[\\/]{2}/.test(realPath) ? refuse("network") : options.roots.some((root) => rootContains(root, realPath, path, platform, fs)) ? `${asked}/${realPath}`.split(/[\\/]/).some(isSecretName) || hidesBehindShortName(realPath, path, platform, fs) ? refuse("secret") : { ok: !0, realPath } : refuse("outside");
+  if (/^[\\/]{2}/.test(realPath)) return refuse("network");
+  let roots = options.roots.flatMap((root) => realRoot(root, path, fs)).filter((root) => isInside(realPath, root, platform));
+  if (roots.length === 0) return refuse("outside");
+  let depth = Math.min(...roots.map((root) => segments(root, platform).length)), below = segments(realPath, platform).slice(depth), typed = path.isAbsolute(input2) ? belowAny([...roots, ...options.roots, options.cwd], asked, platform) : [input2];
+  return [...below, ...typed].flatMap((part) => part.split(/[\\/]/)).some(isSecretName) || hidesBehindShortName(realPath, below.length, path, platform, fs) ? refuse("secret") : { ok: !0, realPath };
 }
 function checkHandover(input2, options) {
   if (typeof input2 == "string" && (posix.isAbsolute(input2) || win32.isAbsolute(input2)) && !/^[\\/]{2}/.test(input2))
@@ -24231,8 +24305,8 @@ function checkHandover(input2, options) {
     return closeSync2(fd), refuse("missing");
   }
 }
-function isInside(realPath, realRoot, platform = process.platform) {
-  let inner = segments(realPath, platform).map((part) => comparable(part, platform)), outer = segments(realRoot, platform).map((part) => comparable(part, platform));
+function isInside(realPath, realRoot2, platform = process.platform) {
+  let inner = segments(realPath, platform).map((part) => comparable(part, platform)), outer = segments(realRoot2, platform).map((part) => comparable(part, platform));
   return outer.length <= inner.length && outer.every((part, index) => part === inner[index]);
 }
 var SECRET_NAMES = /* @__PURE__ */ new Set([
@@ -24250,10 +24324,10 @@ var SECRET_NAMES = /* @__PURE__ */ new Set([
   ".pypirc",
   ".pgpass",
   ".git-credentials"
-]), SECRET_STARTS = [".env", "id_", "credentials", "secrets", ".credentials", ".secrets"], SECRET_ENDS = [".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"];
+]), SECRET_STARTS = [".env", "id_", "credentials", "secrets", ".credentials", ".secrets"], SECRET_WORD = /(^|[._-])(secrets?|credentials?)([._-]|$)/, SECRET_ENDS = [".env", ".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"];
 function isSecretName(name) {
   let plain = name.normalize("NFKC").replace(new RegExp("\\p{Default_Ignorable_Code_Point}", "gu"), "").toLowerCase().replace(/[. ]+$/, "");
-  return SECRET_NAMES.has(plain) || SECRET_STARTS.some((start) => plain.startsWith(start)) || SECRET_ENDS.some((end) => plain.endsWith(end));
+  return SECRET_NAMES.has(plain) || SECRET_WORD.test(plain) || plain.includes(".env.") || SECRET_STARTS.some((start) => plain.startsWith(start)) || SECRET_ENDS.some((end) => plain.endsWith(end));
 }
 function checkSpelling(input2, platform) {
   if (typeof input2 != "string" || input2 === "" || input2.includes("\0")) return "invalid";
@@ -24268,16 +24342,20 @@ function checkSpelling(input2, platform) {
   let doubtful = (part) => part !== "." && /[. ]$/.test(part) || /^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(\.|$)/i.test(part);
   return rest.split(/[\\/]/).some(doubtful) ? "invalid" : null;
 }
-function rootContains(root, realPath, path, platform, fs) {
-  if (!path.isAbsolute(root)) return !1;
+function realRoot(root, path, fs) {
+  if (!path.isAbsolute(root)) return [];
   try {
-    return isInside(realPath, fs.realpath(root), platform);
+    return [fs.realpath(root)];
   } catch {
-    return !1;
+    return [];
   }
 }
-function hidesBehindShortName(realPath, path, platform, fs) {
-  for (let at = realPath; at !== path.dirname(at); at = path.dirname(at))
+function belowAny(folders, asked, platform) {
+  let folder = folders.find((candidate) => isInside(asked, candidate, platform));
+  return segments(asked, platform).slice(folder === void 0 ? 0 : segments(folder, platform).length);
+}
+function hidesBehindShortName(realPath, levels, path, platform, fs) {
+  for (let at = realPath, level = 0; level < levels; at = path.dirname(at), level += 1)
     if (/~\d/.test(path.basename(at)))
       try {
         let wanted = comparable(path.basename(at), platform);
@@ -24347,9 +24425,9 @@ function readAll(file2) {
   }
   return bytes.subarray(0, at);
 }
-var MAX_RESULTS = 200, MAX_VISITED = 5e4, MAX_SEARCHED_BYTES = 1024 * 1024;
+var MAX_RESULTS = 200, MAX_VISITED = 5e4, MAX_SEARCH_MS = 3e3, MAX_SEARCHED_BYTES = 1024 * 1024;
 function searchFiles(options) {
-  let { projectRoot, roots } = options, matches = globMatcher(options.pattern), text = options.text?.toLowerCase(), found = /* @__PURE__ */ new Set(), visited = 0, truncated = !1, walk = (folder) => {
+  let { projectRoot, roots } = options, matches2 = compileGlob(options.pattern) ?? (() => !1), text = options.text?.toLowerCase(), found = /* @__PURE__ */ new Set(), visited = 0, truncated = !1, deadline = Date.now() + MAX_SEARCH_MS, walk = (folder) => {
     let entries;
     try {
       entries = readdirSync3(folder, { withFileTypes: !0 }).sort((a, b) => a.name < b.name ? -1 : 1);
@@ -24358,7 +24436,7 @@ function searchFiles(options) {
     }
     for (let entry of entries) {
       if (truncated) return;
-      if (++visited > MAX_VISITED || found.size >= MAX_RESULTS) {
+      if (++visited > MAX_VISITED || found.size >= MAX_RESULTS || Date.now() > deadline) {
         truncated = !0;
         return;
       }
@@ -24367,7 +24445,7 @@ function searchFiles(options) {
       if (entry.isDirectory()) walk(full);
       else if (entry.isFile()) {
         let name = relative(projectRoot, full).split(sep).join("/");
-        matches(name) && checkPath(full, { cwd: projectRoot, roots }).ok && (text === void 0 || contains(full, text)) && found.add(name);
+        matches2(name) && checkPath(full, { cwd: projectRoot, roots }).ok && (text === void 0 || contains(full, text)) && found.add(name);
       }
     }
   };
@@ -24392,15 +24470,6 @@ function contains(file2, text) {
 function isSafePattern(pattern) {
   return !pattern.split(/[\\/]/).includes("..") && !isAbsolute(pattern) && !win322.isAbsolute(pattern) && !pattern.startsWith("~");
 }
-function globMatcher(pattern) {
-  let source = "", depth = 0, glob = (pattern.includes("/") ? pattern.replace(/^\.\//, "") : `**/${pattern}`).replace(/\*{3,}/g, "**").replace(/(?:\*\*\/)+/g, "**/");
-  for (let i = 0; i < glob.length; i++) {
-    let char = glob[i];
-    char === "*" && glob[i + 1] === "*" ? (i++, glob[i + 1] === "/" ? (i++, source += "(?:[^/]+/)*") : source += ".*") : char === "*" ? source += "[^/]*" : char === "?" ? source += "[^/]" : char === "{" && glob.includes("}", i) ? (depth++, source += "(?:") : char === "}" && depth ? (depth--, source += ")") : char === "," && depth ? source += "|" : source += char.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-  }
-  let expression = new RegExp(`^${source}${")".repeat(depth)}$`, "i");
-  return (name) => expression.test(name);
-}
 function resolveRoots(projectRoot, readRoots) {
   return readRoots.filter(isSafePattern).map((root) => resolve(projectRoot, root));
 }
@@ -24413,7 +24482,7 @@ var OUTSIDE_CONTENT = "This task was shaped by outside content. A person approve
   }
 };
 function createTools(options) {
-  let { api: api2, instanceId: instanceId2, projectDir: projectDir2, dataDir, env, log: log2 } = options, active = null, guardNote = (taskId) => findGuardSession(dataDir, { taskId, env }), task_id = Ulid.describe("The id of the ReachPath task."), forget = (id) => {
+  let { api: api2, instanceId: instanceId2, mask, projectDir: projectDir2, dataDir, env, log: log2 } = options, active = null, guardNote = (taskId) => findGuardSession(dataDir, { taskId, env }), task_id = Ulid.describe("The id of the ReachPath task."), forget = (id) => {
     active?.id === id && (active = null);
   };
   async function about(id, request, alsoOver = []) {
@@ -24435,12 +24504,15 @@ function createTools(options) {
     tool(
       "tasks_list",
       "List waiting tasks",
-      "Lists the ReachPath tasks and questions waiting for this window. The text of a task is shown only after task_accept.",
+      "Lists the ReachPath tasks and questions waiting for this window, and the one it already works on. The text of a task is shown only after task_accept.",
       {},
       { readOnly: !0 },
       async (_input, { signal }) => {
-        let { tasks } = await api2.get(paths.tasks(), TaskListResponse, { signal });
+        let mine = active && { in_progress: { id: active.id, kind: active.kind, title: active.title } }, { tasks } = await api2.get(paths.tasks(), TaskListResponse, { signal }).catch((error62) => {
+          throw mine && error62 instanceof ApiError ? new ToolError(error62.code, `${error62.message} This window works on task ${mine.in_progress.id}.`) : error62;
+        });
         return {
+          ...mine,
           tasks: tasks.map((task) => ({
             id: task.id,
             kind: task.kind,
@@ -24461,7 +24533,7 @@ function createTools(options) {
         if (active && active.id !== input2.task_id)
           throw new ToolError(
             "task_in_progress",
-            "This window already works on a ReachPath task. Finish it with task_finish or give it back with task_release first."
+            `This window already works on ReachPath task ${active.id}. Finish it with task_finish or give it back with task_release first.`
           );
         let body = {
           instance_id: instanceId2,
@@ -24486,7 +24558,7 @@ function createTools(options) {
             );
         }
         let roots = resolveRoots(projectDir2, task.read_roots);
-        return active ? active.roots = roots : active = { id: task.id, kind: task.kind, roots, open: /* @__PURE__ */ new Set(), uploaded: /* @__PURE__ */ new Map() }, log2("task_accepted", { task_id: task.id, state: task.kind }), {
+        return active ? active.roots = roots : active = { id: task.id, kind: task.kind, title: oneLine(task.title, LIMITS.taskTitleChars), roots, open: /* @__PURE__ */ new Set(), uploaded: /* @__PURE__ */ new Map() }, log2("task_accepted", { task_id: task.id, state: task.kind }), {
           id: task.id,
           kind: task.kind,
           text: task.source.type === "person" ? task.text : `${OUTSIDE_CONTENT}
@@ -24509,7 +24581,7 @@ ${task.text}`,
         note: external_exports.string().min(1).max(LIMITS.noteChars).describe("One sentence.")
       },
       {},
-      async (input2, { signal }) => (await about(input2.task_id, () => api2.post(paths.progress(input2.task_id), { note: redact(input2.note) }, null, { signal })), {})
+      async (input2, { signal }) => (await about(input2.task_id, () => api2.post(paths.progress(input2.task_id), { note: mask(input2.note) }, null, { signal })), {})
     ),
     tool(
       "task_ask",
@@ -24523,7 +24595,7 @@ ${task.text}`,
       async (input2, { signal }) => {
         let { question_id } = await about(
           input2.task_id,
-          () => api2.post(paths.questions(input2.task_id), { question: redact(input2.question) }, QuestionResponse, { signal })
+          () => api2.post(paths.questions(input2.task_id), { question: mask(input2.question) }, QuestionResponse, { signal })
         );
         return active?.id === input2.task_id && active.open.add(question_id), { question_id };
       }
@@ -24576,7 +24648,7 @@ ${task.text}`,
           id,
           () => api2.post(
             paths.finish(id),
-            { instance_id: instanceId2, outcome: input2.outcome, answer: redact(input2.answer), file_ids },
+            { instance_id: instanceId2, outcome: input2.outcome, answer: mask(input2.answer), file_ids },
             TaskStateResponse,
             { signal }
           ),
@@ -24596,7 +24668,7 @@ ${task.text}`,
       {},
       async (input2, { signal }) => {
         forget(input2.task_id);
-        let { state } = await api2.post(paths.release(input2.task_id), { reason: redact(input2.reason) }, TaskStateResponse, {
+        let { state } = await api2.post(paths.release(input2.task_id), { reason: mask(input2.reason) }, TaskStateResponse, {
           signal,
           retries: RELEASE_RETRIES
         });
@@ -24613,7 +24685,7 @@ ${task.text}`,
       },
       { readOnly: !0, needsGuard: !1 },
       async (input2, { signal }) => {
-        let query = new URLSearchParams({ q: input2.query, limit: String(input2.limit) });
+        let query = new URLSearchParams({ q: mask(input2.query), limit: String(input2.limit) });
         return { outside_content: !0, data: await api2.get(`${paths.crmSearch()}?${query}`, CrmSearchResponse, { signal }) };
       }
     ),
@@ -24634,7 +24706,7 @@ ${task.text}`,
       "Find files for a question",
       "During a ReachPath question, lists files in the shared folders by name and, optionally, by the text they contain. Returns names only: open a file with Read.",
       {
-        pattern: external_exports.string().min(1).max(200).refine(isSafePattern, "must stay inside the project").describe("A glob such as **/*.ts or README*."),
+        pattern: external_exports.string().min(1).max(200).refine(isSafePattern, "must stay inside the project").refine((pattern) => compileGlob(pattern) !== null, "has too many alternatives").describe("A glob such as **/*.ts or README*."),
         text: external_exports.string().min(1).max(200).optional().describe("Only files that contain this text, in any letter case.")
       },
       { readOnly: !0 },
@@ -24755,6 +24827,7 @@ var closing = new AbortController(), instanceId = ulid3(), instance = null, api 
     await instance.ready();
   },
   instanceId,
+  mask: (text) => redact(text, [config2.key]),
   projectDir,
   dataDir: config2.dataDir,
   env: process.env,

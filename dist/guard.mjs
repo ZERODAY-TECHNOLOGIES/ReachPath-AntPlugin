@@ -36,8 +36,8 @@ function readGuardState(dataDir, sessionId) {
   if (typeof value != "object" || value === null || Array.isArray(value)) return { status: "unreadable", reason: "corrupt" };
   let raw = value;
   if (raw.v !== GUARD_VERSION) return { status: "unreadable", reason: "version" };
-  let { state, task_id, read_roots, permission_mode, updated_at, waiting = !1, host_pid = 0, ended_prompt = "" } = raw;
-  return !STATES.some((name) => name === state) || typeof task_id != "string" || !Array.isArray(read_roots) || !read_roots.every((root) => typeof root == "string") || typeof permission_mode != "string" || typeof updated_at != "string" || typeof waiting != "boolean" || typeof host_pid != "number" || typeof ended_prompt != "string" ? { status: "unreadable", reason: "corrupt" } : {
+  let { state, task_id, read_roots, permission_mode, updated_at, waiting = !1, host_pid = 0, ended_prompt = "", accept_calls = [] } = raw;
+  return !STATES.some((name) => name === state) || typeof task_id != "string" || !isTextList(read_roots) || !isTextList(accept_calls) || typeof permission_mode != "string" || typeof updated_at != "string" || typeof waiting != "boolean" || typeof host_pid != "number" || typeof ended_prompt != "string" ? { status: "unreadable", reason: "corrupt" } : {
     status: "ok",
     state: {
       v: GUARD_VERSION,
@@ -48,16 +48,19 @@ function readGuardState(dataDir, sessionId) {
       updated_at,
       waiting,
       host_pid,
-      ended_prompt
+      ended_prompt,
+      accept_calls
     }
   };
 }
 function writeGuardState(dataDir, sessionId, state) {
-  let target = guardFile(dataDir, sessionId);
+  writeWhole(dataDir, guardFile(dataDir, sessionId), state);
+}
+function writeWhole(dataDir, target, value) {
   mkdirSync(guardDir(dataDir), { recursive: !0, mode: 448 });
   let temporary = `${target}.${randomBytes(8).toString("hex")}.tmp`;
   try {
-    writeFileSync(temporary, JSON.stringify(state), { flag: "wx", mode: 384 }), retryWhileHeld(() => renameSync(temporary, target));
+    writeFileSync(temporary, JSON.stringify(value), { flag: "wx", mode: 384 }), retryWhileHeld(() => renameSync(temporary, target));
   } catch (error) {
     throw rmSync(temporary, { force: !0 }), error;
   }
@@ -75,6 +78,38 @@ function updateGuardState(dataDir, sessionId, change, options = {}) {
   } finally {
     retryWhileHeld(() => rmSync(lock, { force: !0 }));
   }
+}
+function listGuardStates(dataDir) {
+  let names;
+  try {
+    names = readdirSync(guardDir(dataDir));
+  } catch {
+    return [];
+  }
+  return names.flatMap((name) => {
+    let sessionId = name.endsWith(".json") ? name.slice(0, -5) : "";
+    if (!isSessionId(sessionId)) return [];
+    let read = readGuardState(dataDir, sessionId);
+    return read.status === "ok" ? [{ sessionId, state: read.state }] : [];
+  });
+}
+function readSeen(dataDir, sessionId) {
+  try {
+    let value = JSON.parse(readFileSync(seenFile(dataDir, sessionId), "utf8"));
+    return isTextList(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+function addSeen(dataDir, sessionId, taskIds) {
+  let seen = readSeen(dataDir, sessionId), added = taskIds.filter((id) => !seen.includes(id));
+  added.length > 0 && writeWhole(dataDir, seenFile(dataDir, sessionId), [...seen, ...added]);
+}
+function seenFile(dataDir, sessionId) {
+  return guardFile(dataDir, sessionId).replace(/json$/, "seen");
+}
+function isTextList(value) {
+  return Array.isArray(value) && value.every((item) => typeof item == "string");
 }
 function takeLock(lock, waitMs) {
   let deadline = Date.now() + waitMs;
@@ -129,10 +164,14 @@ function checkPath(input2, options) {
   } catch {
     return refuse("missing");
   }
-  return /^[\\/]{2}/.test(realPath) ? refuse("network") : options.roots.some((root) => rootContains(root, realPath, path, platform, fs)) ? `${asked}/${realPath}`.split(/[\\/]/).some(isSecretName) || hidesBehindShortName(realPath, path, platform, fs) ? refuse("secret") : { ok: !0, realPath } : refuse("outside");
+  if (/^[\\/]{2}/.test(realPath)) return refuse("network");
+  let roots = options.roots.flatMap((root) => realRoot(root, path, fs)).filter((root) => isInside(realPath, root, platform));
+  if (roots.length === 0) return refuse("outside");
+  let depth = Math.min(...roots.map((root) => segments(root, platform).length)), below = segments(realPath, platform).slice(depth), typed = path.isAbsolute(input2) ? belowAny([...roots, ...options.roots, options.cwd], asked, platform) : [input2];
+  return [...below, ...typed].flatMap((part) => part.split(/[\\/]/)).some(isSecretName) || hidesBehindShortName(realPath, below.length, path, platform, fs) ? refuse("secret") : { ok: !0, realPath };
 }
-function isInside(realPath, realRoot, platform = process.platform) {
-  let inner = segments(realPath, platform).map((part) => comparable(part, platform)), outer = segments(realRoot, platform).map((part) => comparable(part, platform));
+function isInside(realPath, realRoot2, platform = process.platform) {
+  let inner = segments(realPath, platform).map((part) => comparable(part, platform)), outer = segments(realRoot2, platform).map((part) => comparable(part, platform));
   return outer.length <= inner.length && outer.every((part, index) => part === inner[index]);
 }
 var SECRET_NAMES = /* @__PURE__ */ new Set([
@@ -150,10 +189,10 @@ var SECRET_NAMES = /* @__PURE__ */ new Set([
   ".pypirc",
   ".pgpass",
   ".git-credentials"
-]), SECRET_STARTS = [".env", "id_", "credentials", "secrets", ".credentials", ".secrets"], SECRET_ENDS = [".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"];
+]), SECRET_STARTS = [".env", "id_", "credentials", "secrets", ".credentials", ".secrets"], SECRET_WORD = /(^|[._-])(secrets?|credentials?)([._-]|$)/, SECRET_ENDS = [".env", ".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"];
 function isSecretName(name) {
   let plain = name.normalize("NFKC").replace(new RegExp("\\p{Default_Ignorable_Code_Point}", "gu"), "").toLowerCase().replace(/[. ]+$/, "");
-  return SECRET_NAMES.has(plain) || SECRET_STARTS.some((start) => plain.startsWith(start)) || SECRET_ENDS.some((end) => plain.endsWith(end));
+  return SECRET_NAMES.has(plain) || SECRET_WORD.test(plain) || plain.includes(".env.") || SECRET_STARTS.some((start) => plain.startsWith(start)) || SECRET_ENDS.some((end2) => plain.endsWith(end2));
 }
 function checkSpelling(input2, platform) {
   if (typeof input2 != "string" || input2 === "" || input2.includes("\0")) return "invalid";
@@ -168,16 +207,20 @@ function checkSpelling(input2, platform) {
   let doubtful = (part) => part !== "." && /[. ]$/.test(part) || /^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(\.|$)/i.test(part);
   return rest.split(/[\\/]/).some(doubtful) ? "invalid" : null;
 }
-function rootContains(root, realPath, path, platform, fs) {
-  if (!path.isAbsolute(root)) return !1;
+function realRoot(root, path, fs) {
+  if (!path.isAbsolute(root)) return [];
   try {
-    return isInside(realPath, fs.realpath(root), platform);
+    return [fs.realpath(root)];
   } catch {
-    return !1;
+    return [];
   }
 }
-function hidesBehindShortName(realPath, path, platform, fs) {
-  for (let at = realPath; at !== path.dirname(at); at = path.dirname(at))
+function belowAny(folders, asked, platform) {
+  let folder = folders.find((candidate) => isInside(asked, candidate, platform));
+  return segments(asked, platform).slice(folder === void 0 ? 0 : segments(folder, platform).length);
+}
+function hidesBehindShortName(realPath, levels, path, platform, fs) {
+  for (let at = realPath, level = 0; level < levels; at = path.dirname(at), level += 1)
     if (/~\d/.test(path.basename(at)))
       try {
         let wanted = comparable(path.basename(at), platform);
@@ -198,7 +241,7 @@ function refuse(reason) {
 }
 
 // src/guard/input.ts
-var PREFIX = "mcp__plugin_reachpath_reachpath__", OWN_TOOLS = /* @__PURE__ */ new Set([
+var OWN_PREFIX = "mcp__plugin_reachpath_reachpath__", OWN_TOOLS = /* @__PURE__ */ new Set([
   "tasks_list",
   "task_accept",
   "task_progress",
@@ -240,7 +283,7 @@ function permissionMode(raw) {
   return typeof mode == "string" && /^[A-Za-z]{1,40}$/.test(mode) ? mode : "unknown";
 }
 function ownTool(name, raw) {
-  let short = name.startsWith(PREFIX) ? name.slice(PREFIX.length) : "";
+  let short = name.startsWith(OWN_PREFIX) ? name.slice(OWN_PREFIX.length) : "";
   if (!OWN_TOOLS.has(short)) return null;
   if ("mcp_server" in raw) {
     let server = raw.mcp_server;
@@ -264,6 +307,54 @@ function parseToolResult(response) {
 }
 function isRecord(value) {
   return typeof value == "object" && value !== null && !Array.isArray(value);
+}
+
+// src/guard/transcript.ts
+import { readFileSync as readFileSync2 } from "node:fs";
+function readTranscript(path) {
+  if (typeof path != "string" || path === "") return null;
+  try {
+    return readFileSync2(path);
+  } catch {
+    return null;
+  }
+}
+function callResult(transcript, toolUseId) {
+  for (let entry of linesWith(transcript, toolUseId))
+    for (let block of blocks(entry))
+      if (!(block.type !== "tool_result" || block.tool_use_id !== toolUseId))
+        return block.is_error === !0 ? { status: "error" } : { status: "ok", answer: parseToolResult(block.content) };
+  return { status: "pending" };
+}
+function carriesTask(transcript, taskId) {
+  for (let entry of linesWith(transcript, taskId)) {
+    if (entry.isCompactSummary === !0) return !0;
+    for (let block of blocks(entry))
+      if (block.type === "tool_use" && block.name === `${OWN_PREFIX}task_accept` && isRecord(block.input) && block.input.task_id === taskId && callResult(transcript, String(block.id)).status !== "error") return !0;
+  }
+  return !1;
+}
+function holdsPrompt(transcript, promptId2) {
+  if (promptId2 === "") return !1;
+  for (let entry of linesWith(transcript, promptId2)) if (entry.promptId === promptId2) return !0;
+  return !1;
+}
+function* linesWith(transcript, text) {
+  if (text !== "")
+    for (let hit = transcript.indexOf(text); hit !== -1; ) {
+      let start = transcript.lastIndexOf(10, hit) + 1, end2 = transcript.indexOf(10, hit), line = transcript.toString("utf8", start, end2 === -1 ? transcript.length : end2);
+      try {
+        let entry = JSON.parse(line);
+        isRecord(entry) && (yield entry);
+      } catch {
+      }
+      if (end2 === -1) return;
+      hit = transcript.indexOf(text, end2);
+    }
+}
+function blocks(entry) {
+  let message = entry.message, content = isRecord(message) ? message.content : null;
+  return Array.isArray(content) ? content.filter(isRecord) : [];
 }
 
 // src/guard/search.ts
@@ -346,7 +437,7 @@ function runGuard(command, input2, env, hostPid) {
         stop(input2, context);
         break;
       case "end":
-        deleteGuardState(context.data, parseHook(input2, "SessionEnd").session_id);
+        end(parseHook(input2, "SessionEnd").session_id, context);
         break;
       default:
         return { code: 2, stdout: "", stderr: FAILED };
@@ -362,33 +453,76 @@ function deny(reason) {
   });
 }
 function pre(call, context) {
-  if (call.own === "task_accept") return preAccept(call, context);
+  if (inherit(call, context), settleAccept(call, context), call.own === "task_accept") return preAccept(call, context);
   let read = readGuardState(context.data, call.session_id);
   if (read.status === "none") return null;
   if (read.status === "unreadable") return call.own === "task_release" ? null : UNREADABLE;
   if (turnIsOver(call, read.state))
-    return isSubagent(call.raw) || updateGuardState(context.data, call.session_id, (again) => again.status === "ok" && turnIsOver(call, again.state) ? null : void 0), null;
-  if (read.state.waiting)
+    return isSubagent(call.raw) || updateGuardState(
+      context.data,
+      call.session_id,
+      (again) => again.status === "ok" && turnIsOver(call, again.state) ? null : void 0
+    ), null;
+  if (read.state.waiting || read.state.host_pid !== context.hostPid)
     try {
-      setWaiting(call.session_id, context, !1);
+      updateGuardState(
+        context.data,
+        call.session_id,
+        (again) => again.status === "ok" ? { ...again.state, waiting: !1, host_pid: context.hostPid, updated_at: now() } : void 0
+      );
     } catch {
     }
   return decide(call, read.state, context.project ?? call.cwd);
 }
+function inherit(call, context) {
+  if (readGuardState(context.data, call.session_id).status !== "none") return;
+  let others = listGuardStates(context.data).filter(
+    ({ sessionId, state }) => sessionId !== call.session_id && state.state !== "task" && state.ended_prompt === ""
+  );
+  if (others.length === 0) return;
+  let seen = readSeen(context.data, call.session_id), open = others.filter(({ state }) => !seen.includes(state.task_id));
+  if (open.length === 0) return;
+  let transcript = readTranscript(call.raw.transcript_path);
+  if (transcript === null) return;
+  let carried = open.find(({ state }) => carriesTask(transcript, state.task_id));
+  carried ? (updateGuardState(
+    context.data,
+    call.session_id,
+    (read) => read.status === "none" ? { ...carried.state, waiting: !1, host_pid: context.hostPid, updated_at: now() } : void 0
+  ), addSeen(context.data, call.session_id, [carried.state.task_id])) : holdsPrompt(transcript, call.prompt_id) && addSeen(context.data, call.session_id, open.map(({ state }) => state.task_id));
+}
+function settleAccept(call, context) {
+  let before = readGuardState(context.data, call.session_id);
+  if (before.status !== "ok" || before.state.state !== "accepting" || before.state.accept_calls.length === 0) return;
+  let transcript = readTranscript(call.raw.transcript_path);
+  transcript !== null && updateGuardState(context.data, call.session_id, (read) => {
+    if (read.status !== "ok" || read.state.state !== "accepting") return;
+    let results = read.state.accept_calls.map((id) => callResult(transcript, id)), arrived = results.find((result) => result.status === "ok");
+    return arrived?.status === "ok" ? acceptedState(read.state.task_id, arrived.answer, call, context) : results.length > 0 && results.every((result) => result.status === "error") ? null : void 0;
+  });
+}
 function preAccept(call, context) {
   let id = call.tool_input.task_id;
   if (typeof id != "string" || !TASK_ID.test(id)) return "This is not a ReachPath task id. Use one from tasks_list.";
-  let refusal = null;
+  let callId = call.raw.tool_use_id, calls = [typeof callId == "string" ? callId : ""], refusal = null;
   return updateGuardState(context.data, call.session_id, (read) => {
     if (read.status === "unreadable") {
       refusal = UNREADABLE;
       return;
     }
-    if (read.status === "none" || turnIsOver(call, read.state)) return newState("accepting", id, [], call, context);
+    if (read.status === "none" || turnIsOver(call, read.state))
+      return { ...newState("accepting", id, [], call, context), accept_calls: calls };
     if (read.state.state === "closing") refusal = CLOSING;
     else if (read.state.task_id !== id) refusal = read.state.state === "accepting" ? accepting(read.state.task_id) : busy(read.state.task_id);
-    else return { ...read.state, permission_mode: call.permission_mode, updated_at: now() };
-  }), refusal;
+    else
+      return {
+        ...read.state,
+        permission_mode: call.permission_mode,
+        host_pid: context.hostPid,
+        updated_at: now(),
+        accept_calls: [...read.state.accept_calls, ...calls]
+      };
+  }), refusal === null && addSeen(context.data, call.session_id, [id]), refusal;
 }
 function decide(call, state, project) {
   switch (state.state) {
@@ -438,8 +572,11 @@ function accepted(call, context, result) {
   let id = String(call.tool_input.task_id);
   updateGuardState(context.data, call.session_id, (read) => {
     if (read.status !== "unreadable")
-      return result?.kind === "task" ? read.status === "none" || read.state.task_id === id && (read.state.state === "accepting" || read.state.state === "task") ? newState("task", id, [], call, context) : void 0 : newState("question", id, readRoots(result?.read_roots, context.project ?? call.cwd), call, context);
+      return result?.kind === "task" ? read.status === "none" || read.state.task_id === id && (read.state.state === "accepting" || read.state.state === "task") ? acceptedState(id, result, call, context) : void 0 : acceptedState(id, result, call, context);
   });
+}
+function acceptedState(id, result, call, context) {
+  return result?.kind === "task" ? newState("task", id, [], call, context) : newState("question", id, readRoots(result?.read_roots, context.project ?? call.cwd), call, context);
 }
 function failed(call, context, code) {
   call.own === "task_accept" ? updateGuardState(
@@ -457,6 +594,10 @@ function handedOver(call, context) {
         return read.state.state === "task" ? null : { ...read.state, state: "closing", waiting: !1, updated_at: now() };
     }
   });
+}
+function end(sessionId, context) {
+  let read = readGuardState(context.data, sessionId);
+  read.status === "ok" && (read.state.state === "task" || read.state.ended_prompt !== "") && deleteGuardState(context.data, sessionId);
 }
 function stop(input2, context) {
   let { session_id, raw } = parseHook(input2, "Stop");
@@ -496,7 +637,8 @@ function newState(state, id, roots, call, context) {
     updated_at: now(),
     waiting: !1,
     host_pid: context.hostPid,
-    ended_prompt: ""
+    ended_prompt: "",
+    accept_calls: []
   };
 }
 function now() {
