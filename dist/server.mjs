@@ -23479,9 +23479,42 @@ var StdioServerTransport = class {
   }
 };
 
+// src/again.ts
+import { setTimeout as delay } from "node:timers/promises";
+var LOOK_MS = 1e3, LOOKS = 300;
+function createAgain(options) {
+  let { note, waiting, announce, timeScale, signal, log: log2 } = options, done = /* @__PURE__ */ new Set(), givenBack = /* @__PURE__ */ new Set(), last = 0;
+  async function turnEnds(taskId, mine) {
+    let known = note(taskId) !== null;
+    for (let i = 0; i < LOOKS; i++) {
+      if (await delay(LOOK_MS * timeScale, void 0, { signal }).catch(() => {
+      }), signal.aborted || mine !== last) return !1;
+      let found = note(taskId);
+      if (found ? found.ended_prompt !== "" : known) return !0;
+      known ||= found !== null;
+    }
+    return !1;
+  }
+  return {
+    async handedOver(taskId, how) {
+      how === "release" && givenBack.add(taskId);
+      let key = `${how} ${taskId}`;
+      if (!done.has(key) && (done.add(key), !!await turnEnds(taskId, ++last)))
+        try {
+          for (let task of await waiting()) {
+            if (signal.aborted) return;
+            givenBack.has(task.id) || await announce(task);
+          }
+        } catch {
+          log2("announce_failed");
+        }
+    }
+  };
+}
+
 // src/api.ts
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
+import { setTimeout as delay2 } from "node:timers/promises";
 
 // src/contract.ts
 var LIMITS = {
@@ -23509,6 +23542,8 @@ var LIMITS = {
   /** Without a heartbeat for this long, a window shows as offline. */
   offlineSeconds: 90,
   leaseSeconds: 90,
+  /** A reported permission mode counts for this long. */
+  permissionModeSeconds: 90,
   /** How often to call `GET /tasks` while there is no event stream. */
   pollSeconds: 15,
   pingSeconds: 20,
@@ -23584,7 +23619,9 @@ var SessionState = external_exports.enum(["pending_owner", "connected", "ignored
   min_plugin: PluginVersion
 }), HeartbeatRequest = external_exports.strictObject({
   active_task_id: Ulid.nullable(),
-  waiting_in_window: external_exports.boolean()
+  waiting_in_window: external_exports.boolean(),
+  /** The mode right now; `unknown` when the plugin cannot tell. */
+  permission_mode: PermissionMode
 }), TaskSummary = external_exports.object({
   id: Ulid,
   kind: TaskKind,
@@ -23641,6 +23678,7 @@ var SessionState = external_exports.enum(["pending_owner", "connected", "ignored
   session_not_connected: 403,
   not_found: 404,
   task_taken: 409,
+  window_busy: 409,
   task_closed: 409,
   needs_owner_approval: 409,
   task_expired: 410,
@@ -23654,6 +23692,7 @@ var SessionState = external_exports.enum(["pending_owner", "connected", "ignored
   session_not_connected: "This window is not connected. Confirm it in ReachPath first.",
   not_found: "Not found.",
   task_taken: "Already taken by another window.",
+  window_busy: "This window is already working on another task. Finish or release it first.",
   task_closed: "This task is already closed.",
   needs_owner_approval: "This task needs the window owner's approval in ReachPath.",
   task_expired: "This task has expired.",
@@ -23703,7 +23742,7 @@ function retryDelayMs(attempt, random = Math.random) {
 }
 function createApi(options) {
   let { baseUrl, key, pluginVersion, instanceId: instanceId2, timeScale, log: log2 } = options, send = options.fetch ?? fetch, random = options.random ?? Math.random, sleep = options.sleep ?? (async (ms, signal) => {
-    await delay(ms * timeScale, void 0, signal ? { signal } : {});
+    await delay2(ms * timeScale, void 0, signal ? { signal } : {});
   }), listeners = /* @__PURE__ */ new Set(), stopped = null, headers = {
     [HEADERS.authorization]: `Bearer ${key}`,
     [HEADERS.pluginVersion]: pluginVersion,
@@ -23851,13 +23890,13 @@ function isSupported(version2) {
 }
 
 // src/events.ts
-import { setTimeout as delay3 } from "node:timers/promises";
+import { setTimeout as delay4 } from "node:timers/promises";
 
 // src/instance.ts
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { setTimeout as delay2 } from "node:timers/promises";
+import { setTimeout as delay3 } from "node:timers/promises";
 var READY_WAIT_MS = 5e3, REGISTER_AGAIN_MS = 6e4, CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 function ulid3(now = Date.now()) {
   let time3 = "";
@@ -23887,7 +23926,7 @@ function projectSecret(dataDir) {
   throw new Error("project secret is damaged");
 }
 function createInstance(options) {
-  let { id, api: api2, details, status, onState, timeScale, signal, log: log2 } = options, registered = !1, lastError = null, waiting = [], wait = (ms) => delay2(ms * timeScale, void 0, { signal }).catch(() => {
+  let { id, api: api2, details, status, onState, timeScale, signal, log: log2 } = options, registered = !1, lastError = null, waiting = [], wait = (ms) => delay3(ms * timeScale, void 0, { signal }).catch(() => {
   }), wake = () => {
     for (let resolve2 of waiting) resolve2();
     waiting = [];
@@ -23916,7 +23955,7 @@ function createInstance(options) {
         await api2.post(paths.heartbeat(id), status(), null, { signal, retries: 0 });
       } catch (error62) {
         if (!(error62 instanceof ApiError)) throw error62;
-        if (isFinal(error62)) return;
+        if (error62.code !== "cancelled" && log2("heartbeat_failed", { code: error62.code }), isFinal(error62)) return;
         error62.code === "not_found" && (registered = !1, answer = await register());
       }
     }
@@ -23980,7 +24019,7 @@ async function followEvents(options) {
   });
   async function poll(stop) {
     for (; !stop.aborted; )
-      await delay3(TIMING.pollSeconds * 1e3 * timeScale, void 0, { signal: stop }).catch(() => {
+      await delay4(TIMING.pollSeconds * 1e3 * timeScale, void 0, { signal: stop }).catch(() => {
       }), stop.aborted || await safeSync();
   }
   for (; !signal.aborted; ) {
@@ -24019,7 +24058,7 @@ async function followEvents(options) {
       clearTimeout(silence);
     }
     if (signal.aborted) break;
-    log2("stream_lost"), polling || (polling = new AbortController(), poll(AbortSignal.any([signal, polling.signal]))), Date.now() - started > STABLE_MS * timeScale && (failures = 0), await delay3(retryDelayMs(failures++) * timeScale, void 0, { signal }).catch(() => {
+    log2("stream_lost"), polling || (polling = new AbortController(), poll(AbortSignal.any([signal, polling.signal]))), Date.now() - started > STABLE_MS * timeScale && (failures = 0), await delay4(retryDelayMs(failures++) * timeScale, void 0, { signal }).catch(() => {
     });
   }
   polling?.abort();
@@ -24038,7 +24077,7 @@ function readEvent(message) {
 // src/guard-state.ts
 import { closeSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync2, readdirSync, renameSync, rmSync, statSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { join as join2 } from "node:path";
-var GUARD_VERSION = 1, STATES = ["accepting", "question", "task", "closing"], SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, MAX_AGE_MS = 10080 * 60 * 1e3;
+var GUARD_VERSION = 1, STATES = ["accepting", "question", "task", "closing"], SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, DAY_MS = 1440 * 60 * 1e3, MAX_AGE_MS = 7 * DAY_MS, SETTLED_MAX_AGE_MS = 90 * DAY_MS;
 function isSessionId(value) {
   return typeof value == "string" && SESSION_ID.test(value);
 }
@@ -24097,6 +24136,21 @@ function listGuardStates(dataDir) {
     return read.status === "ok" ? [{ sessionId, state: read.state }] : [];
   });
 }
+function readHistory(dataDir, sessionId) {
+  try {
+    let raw = JSON.parse(readFileSync2(historyFile(dataDir, sessionId), "utf8"));
+    return {
+      tasks: isTextList(raw?.tasks) ? raw.tasks : [],
+      start: typeof raw?.start == "string" ? raw.start : "",
+      checked: raw?.checked === !0
+    };
+  } catch {
+    return { tasks: [], start: "", checked: !1 };
+  }
+}
+function historyFile(dataDir, sessionId) {
+  return guardFile(dataDir, sessionId).replace(/json$/, "seen");
+}
 function cleanupGuardStates(dataDir, now = Date.now()) {
   let names;
   try {
@@ -24104,7 +24158,7 @@ function cleanupGuardStates(dataDir, now = Date.now()) {
   } catch {
     return 0;
   }
-  let removed = 0;
+  let open2 = listGuardStates(dataDir).map(({ state }) => state.task_id), removed = 0;
   for (let name of names) {
     let path = join2(guardDir(dataDir), name), sessionId = name.endsWith(".json") ? name.slice(0, -5) : "";
     try {
@@ -24112,16 +24166,26 @@ function cleanupGuardStates(dataDir, now = Date.now()) {
         let read = readGuardState(dataDir, sessionId);
         if (read.status !== "ok" || read.state.state !== "task") continue;
       }
-      if (now - statSync(path).mtimeMs <= MAX_AGE_MS) continue;
+      let settled = name.endsWith(".seen") ? readHistory(dataDir, name.slice(0, -5)).tasks : [];
+      if (settled.some((id) => open2.includes(id)) || now - statSync(path).mtimeMs <= (settled.length > 0 ? SETTLED_MAX_AGE_MS : MAX_AGE_MS)) continue;
       rmSync(path, { force: !0 }), removed += 1;
     } catch {
     }
   }
   return removed;
 }
-function findGuardSession(dataDir, options = {}) {
-  let env = options.env ?? process.env, ppid = options.ppid ?? process.ppid, found = listGuardStates(dataDir).filter(({ state }) => options.taskId === void 0 || state.task_id === options.taskId), own2 = found.find((entry) => entry.sessionId === env.CLAUDE_CODE_SESSION_ID);
-  return own2 || (found.filter((entry) => entry.state.host_pid === ppid).sort((a, b) => a.state.updated_at < b.state.updated_at ? 1 : -1)[0] ?? null);
+var ACCEPT_MAX_AGE_MS = 600 * 1e3;
+function findAcceptCall(dataDir, options) {
+  let { toolUseId, now = Date.now() } = options, calls = listGuardStates(dataDir).filter(
+    ({ state }) => state.task_id === options.taskId && state.state !== "closing" && state.accept_calls.length > 0
+  );
+  return toolUseId !== void 0 ? calls.find(({ state }) => toolUseId !== "" && state.accept_calls.includes(toolUseId)) ?? null : ofThisProcess(calls.filter(({ state }) => now - Date.parse(state.updated_at) <= ACCEPT_MAX_AGE_MS), options);
+}
+function findGuardSession(dataDir, options) {
+  return ofThisProcess(listGuardStates(dataDir).filter(({ state }) => state.task_id === options.taskId), options);
+}
+function ofThisProcess(found, { env = process.env, ppid = process.ppid }) {
+  return found.filter((entry) => entry.state.host_pid === ppid).sort((a, b) => Date.parse(b.state.updated_at) - Date.parse(a.state.updated_at))[0] ?? found.find((entry) => entry.sessionId === env.CLAUDE_CODE_SESSION_ID) ?? null;
 }
 function isTextList(value) {
   return Array.isArray(value) && value.every((item) => typeof item == "string");
@@ -24149,8 +24213,8 @@ function cleanName(name) {
 }
 function createNotices(send) {
   let sent = /* @__PURE__ */ new Set();
-  async function once(key, content, meta3) {
-    if (!sent.has(key)) {
+  async function once(key, content, meta3, again2 = !1) {
+    if (!(sent.has(key) && !again2)) {
       sent.add(key);
       try {
         await send({ method: "notifications/claude/channel", params: { content, meta: meta3 } });
@@ -24159,14 +24223,19 @@ function createNotices(send) {
     }
   }
   return {
-    async available(task) {
+    async available(task, { again: again2 = !1 } = {}) {
       if (!ID.test(task.task_id)) return;
       let name = cleanName(task.requested_by);
-      await once(`available ${task.task_id}`, `You have a ReachPath ${task.kind} from ${name}. Call task_accept to read it.`, {
-        task_id: task.task_id,
-        kind: task.kind,
-        requested_by: name
-      });
+      await once(
+        `available ${task.task_id}`,
+        `You have a ReachPath ${task.kind} from ${name}. Call task_accept to read it.`,
+        {
+          task_id: task.task_id,
+          kind: task.kind,
+          requested_by: name
+        },
+        again2
+      );
     },
     async answered(answer) {
       !ID.test(answer.task_id) || !ID.test(answer.question_id) || await once(
@@ -24228,8 +24297,8 @@ function tokenize(glob) {
     else if (glob.startsWith("**", i))
       tokens.push("any"), i += 2;
     else {
-      let char = glob[i];
-      tokens.push(char === "*" ? "star" : char === "?" ? "one" : { char }), i += 1;
+      let char = String.fromCodePoint(glob.codePointAt(i));
+      tokens.push(char === "*" ? "star" : char === "?" ? "one" : { char }), i += char.length;
     }
   return tokens;
 }
@@ -24324,10 +24393,10 @@ var SECRET_NAMES = /* @__PURE__ */ new Set([
   ".pypirc",
   ".pgpass",
   ".git-credentials"
-]), SECRET_STARTS = [".env", "id_", "credentials", "secrets", ".credentials", ".secrets"], SECRET_WORD = /(^|[._-])(secrets?|credentials?)([._-]|$)/, SECRET_ENDS = [".env", ".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"];
+]), SECRET_STARTS = [".env", "id_", "credentials", "secrets", ".credentials", ".secrets"], SECRET_WORD = /(^|[._-])(secrets?|credentials?)([._-]|$)/, SECRET_FILE = /^env[._-]|(^|[._-])(tokens?|passwords?|passwd|htpasswd|api[._-]?keys?|service[._-]?accounts?([._-]?keys?)?)([._-]|$)/, CODE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|css|scss|sass|less|vue|svelte|html|go|py|rb|rs|java|kt|swift|cs|c|cc|cpp|h|hpp|php|dart|scala)$/, SECRET_ENDS = [".env", ".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"];
 function isSecretName(name) {
   let plain = name.normalize("NFKC").replace(new RegExp("\\p{Default_Ignorable_Code_Point}", "gu"), "").toLowerCase().replace(/[. ]+$/, "");
-  return SECRET_NAMES.has(plain) || SECRET_WORD.test(plain) || plain.includes(".env.") || SECRET_STARTS.some((start) => plain.startsWith(start)) || SECRET_ENDS.some((end) => plain.endsWith(end));
+  return SECRET_NAMES.has(plain) || SECRET_WORD.test(plain) || SECRET_FILE.test(plain) && !CODE.test(plain) || plain.includes(".env.") || SECRET_STARTS.some((start) => plain.startsWith(start)) || SECRET_ENDS.some((end) => plain.endsWith(end));
 }
 function checkSpelling(input2, platform) {
   if (typeof input2 != "string" || input2 === "" || input2.includes("\0")) return "invalid";
@@ -24475,7 +24544,7 @@ function resolveRoots(projectRoot, readRoots) {
 }
 
 // src/tools.ts
-var OUTSIDE_CONTENT = "This task was shaped by outside content. A person approved the exact text below.", RELEASE_RETRIES = 2, ToolError = class extends Error {
+var OUTSIDE_CONTENT = "This task was shaped by outside content. A person approved the exact text below.", OWNER_WAIT_MS = 5e3, ToolError = class extends Error {
   code;
   constructor(code, message) {
     super(message), this.code = code;
@@ -24484,6 +24553,17 @@ var OUTSIDE_CONTENT = "This task was shaped by outside content. A person approve
 function createTools(options) {
   let { api: api2, instanceId: instanceId2, mask, projectDir: projectDir2, dataDir, env, log: log2 } = options, active = null, guardNote = (taskId) => findGuardSession(dataDir, { taskId, env }), task_id = Ulid.describe("The id of the ReachPath task."), forget = (id) => {
     active?.id === id && (active = null);
+  }, isQuestion = (id) => {
+    if (active?.id === id) return active.kind === "question";
+    let state = guardNote(id)?.state.state;
+    return state !== void 0 && state !== "task";
+  }, limits = (note) => note?.state === "accepting" || note?.state === "question", hearsAnswers = (id) => active?.id === id && (active.kind === "task" || limits(guardNote(id)?.state)), checkAnswers = (id) => {
+    if (active?.id !== id) throw new ToolError("invalid", "This window does not work on this task.");
+    if (!hearsAnswers(id))
+      throw new ToolError(
+        "guard_unavailable",
+        "The limits of this question are not on in this window any more, for example after /clear, so the answers are not shown. Give the question back with task_release."
+      );
   };
   async function about(id, request, alsoOver = []) {
     try {
@@ -24508,9 +24588,7 @@ function createTools(options) {
       {},
       { readOnly: !0 },
       async (_input, { signal }) => {
-        let mine = active && { in_progress: { id: active.id, kind: active.kind, title: active.title } }, { tasks } = await api2.get(paths.tasks(), TaskListResponse, { signal }).catch((error62) => {
-          throw mine && error62 instanceof ApiError ? new ToolError(error62.code, `${error62.message} This window works on task ${mine.in_progress.id}.`) : error62;
-        });
+        let mine = active && { in_progress: { id: active.id, kind: active.kind, title: active.title } }, { tasks } = await api2.get(paths.tasks(), TaskListResponse, { signal });
         return {
           ...mine,
           tasks: tasks.map((task) => ({
@@ -24529,34 +24607,38 @@ function createTools(options) {
       "Takes a ReachPath task or question for this window and returns its exact text. Call it before any work on the task. While a question is in progress, only reading in the shared folders is possible.",
       { task_id },
       {},
-      async (input2, { signal }) => {
+      async (input2, { signal, toolUseId }) => {
         if (active && active.id !== input2.task_id)
           throw new ToolError(
             "task_in_progress",
             `This window already works on ReachPath task ${active.id}. Finish it with task_finish or give it back with task_release first.`
           );
-        let body = {
+        let seen = () => findAcceptCall(dataDir, { taskId: input2.task_id, env, toolUseId })?.state, body = {
           instance_id: instanceId2,
-          permission_mode: toPermissionMode(guardNote(input2.task_id)?.state.permission_mode)
-        }, task = await about(input2.task_id, () => api2.post(paths.accept(input2.task_id), body, AcceptResponse, { signal }));
-        if (task.kind === "question") {
-          let state = guardNote(task.id)?.state.state;
-          if (state !== "accepting" && state !== "question")
-            throw log2("guard_missing", { task_id: task.id }), forget(task.id), await api2.post(
-              paths.finish(task.id),
-              {
-                instance_id: instanceId2,
-                outcome: "failed",
-                answer: "This window could not limit itself to reading, so the question was not opened.",
-                file_ids: []
-              },
-              TaskStateResponse,
-              { signal }
-            ), new ToolError(
-              "guard_unavailable",
-              "The protection for questions is not active in this window, so the question was handed back without being opened. Check that hooks are not disabled in Claude Code."
+          permission_mode: toPermissionMode(seen()?.permission_mode)
+        }, task = await about(input2.task_id, () => api2.post(paths.accept(input2.task_id), body, AcceptResponse, { signal })).catch(
+          (error62) => {
+            throw !(error62 instanceof ApiError) || error62.code !== "window_busy" ? error62 : new ToolError(
+              error62.code,
+              `${error62.message} The task you asked for stays in tasks_list. Accept it when the other one is over; if no window works on that one any more, this takes at most 2 minutes.`
             );
-        }
+          }
+        );
+        if (task.kind === "question" && !limits(seen()))
+          throw log2("guard_missing", { task_id: task.id }), forget(task.id), await api2.post(
+            paths.finish(task.id),
+            {
+              instance_id: instanceId2,
+              outcome: "failed",
+              answer: "This window could not limit itself to reading, so the question was not opened.",
+              file_ids: []
+            },
+            TaskStateResponse,
+            { signal }
+          ), new ToolError(
+            "guard_unavailable",
+            "The protection for questions is not active in this window, so the question was handed back without being opened. Check that hooks are not disabled in Claude Code."
+          );
         let roots = resolveRoots(projectDir2, task.read_roots);
         return active ? active.roots = roots : active = { id: task.id, kind: task.kind, title: oneLine(task.title, LIMITS.taskTitleChars), roots, open: /* @__PURE__ */ new Set(), uploaded: /* @__PURE__ */ new Map() }, log2("task_accepted", { task_id: task.id, state: task.kind }), {
           id: task.id,
@@ -24607,7 +24689,9 @@ ${task.text}`,
       { task_id },
       { readOnly: !0 },
       async (input2, { signal }) => {
+        checkAnswers(input2.task_id);
         let answers = await readAnswers(input2.task_id, signal);
+        checkAnswers(input2.task_id);
         for (let answer of answers) active?.id === input2.task_id && active.open.delete(answer.question_id);
         return {
           answers: answers.map((answer) => ({
@@ -24630,7 +24714,7 @@ ${task.text}`,
       },
       {},
       async (input2, { signal }) => {
-        let id = input2.task_id, file_ids = [];
+        let id = input2.task_id, question = isQuestion(id), file_ids = [];
         if (input2.files.length) {
           if (active?.id !== id)
             throw new ToolError(
@@ -24644,7 +24728,9 @@ ${task.text}`,
             closeFiles(files);
           }
         }
-        let { state } = await about(
+        let over = () => {
+          question && active?.id !== id && options.onHandedOver(id, "finish");
+        }, { state } = await about(
           id,
           () => api2.post(
             paths.finish(id),
@@ -24653,8 +24739,10 @@ ${task.text}`,
             { signal }
           ),
           ["access_revoked", "session_not_connected"]
-        );
-        return forget(id), log2("task_finished", { task_id: id, state }), { state };
+        ).catch((error62) => {
+          throw over(), error62;
+        });
+        return forget(id), over(), log2("task_finished", { task_id: id, state }), { state };
       }
     ),
     tool(
@@ -24667,10 +24755,8 @@ ${task.text}`,
       },
       {},
       async (input2, { signal }) => {
-        forget(input2.task_id);
         let { state } = await api2.post(paths.release(input2.task_id), { reason: mask(input2.reason) }, TaskStateResponse, {
-          signal,
-          retries: RELEASE_RETRIES
+          signal
         });
         return log2("task_released", { task_id: input2.task_id, state }), { state };
       }
@@ -24717,6 +24803,19 @@ ${task.text}`,
       }
     )
   );
+  function giveBack(id) {
+    let question = isQuestion(id);
+    forget(id), question && options.onHandedOver(id, "release");
+  }
+  async function withLimit(outer, work) {
+    let limit = AbortSignal.timeout(options.ownerWaitMs ?? OWNER_WAIT_MS), late = new Promise((_, reject) => {
+      limit.addEventListener(
+        "abort",
+        () => reject(new ApiError("unavailable", "ReachPath cannot be reached right now. Try again later."))
+      );
+    });
+    return Promise.race([work(outer ? AbortSignal.any([outer, limit]) : limit), late]);
+  }
   async function readAnswers(id, signal, retries) {
     return (await about(
       id,
@@ -24755,22 +24854,28 @@ ${task.text}`,
             "invalid",
             `The input is not valid: ${input2.error.issues.map((issue2) => `${issue2.path.join(".") || "input"}: ${issue2.message}`).join("; ").slice(0, 500)}`
           );
-        return await options.ready(), result({ ok: !0, ...await entry.run(input2.data, context) });
+        name === "task_release" && giveBack(String(input2.data.task_id));
+        let work = async (signal) => (await options.ready(), entry.run(input2.data, { ...context, signal }));
+        return result({ ok: !0, ...await (name === "task_release" || name === "tasks_list" && active !== null ? withLimit(context.signal, work) : work(context.signal)) });
       } catch (error62) {
-        return error62 instanceof ToolError || error62 instanceof ApiError ? failure2(error62.code, error62.message) : error62 instanceof FileRefused ? failure2("file_refused", error62.message) : (log2("tool_failed", { code: "internal" }), failure2("internal", "The ReachPath plugin could not do this. Try again."));
+        return name === "tasks_list" && active && error62 instanceof ApiError ? failure2(error62.code, `${error62.message} This window works on task ${active.id}.`) : error62 instanceof ToolError || error62 instanceof ApiError ? failure2(error62.code, error62.message) : error62 instanceof FileRefused ? failure2("file_refused", error62.message) : (log2("tool_failed", { code: "internal" }), failure2("internal", "The ReachPath plugin could not do this. Try again."));
       }
     },
     status() {
+      let state = active ? guardNote(active.id)?.state : void 0;
       return {
         active_task_id: active?.id ?? null,
-        waiting_in_window: active !== null && guardNote(active.id)?.state.waiting === !0
+        waiting_in_window: state?.waiting === !0,
+        permission_mode: toPermissionMode(state?.permission_mode)
       };
     },
+    /** Whether an answer about this task may reach the conversation of this window. */
+    hearsAnswers,
     /** Questions sent with task_ask that have no answer yet. */
     openQuestions: () => active ? [...active.open] : [],
     /** For the periodic check: which of the open questions were answered. */
     async newAnswers(signal) {
-      if (!active?.open.size) return [];
+      if (!active?.open.size || !hearsAnswers(active.id)) return [];
       let { id, open: open2 } = active;
       return (await readAnswers(id, signal, 0)).filter((answer) => open2.has(answer.question_id)).map((answer) => ({ task_id: id, question_id: answer.question_id }));
     },
@@ -24835,16 +24940,37 @@ var closing = new AbortController(), instanceId = ulid3(), instance = null, api 
   env: process.env,
   platform: process.platform,
   supported: () => isSupported(claudeCode()),
+  onHandedOver: (id, how) => {
+    again.handedOver(id, how);
+  },
   log
 }), server = new Server(
   { name: "reachpath", title: "ReachPath", version: config2.pluginVersion },
   { capabilities: { tools: {}, experimental: { "claude/channel": {} } }, instructions: INSTRUCTIONS }
-), claudeCode = () => claudeCodeVersion(server.getClientVersion()), notices = createNotices((notice) => server.notification(notice));
+), claudeCode = () => claudeCodeVersion(server.getClientVersion()), notices = createNotices((notice) => server.notification(notice)), waitingTasks = async (retries) => {
+  let { tasks } = await api.get(paths.tasks(), TaskListResponse, {
+    signal: closing.signal,
+    ...retries === void 0 ? {} : { retries }
+  });
+  return tasks.map((task) => ({
+    id: task.id,
+    notice: { task_id: task.id, kind: task.kind, requested_by: task.requested_by.name }
+  }));
+}, again = createAgain({
+  note: (id) => findGuardSession(config2.dataDir, { taskId: id })?.state ?? null,
+  waiting: () => waitingTasks(),
+  announce: (task) => notices.available(task.notice, { again: !0 }),
+  timeScale: config2.timeScale,
+  signal: closing.signal,
+  log
+});
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: tools.list() }));
 server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+  let toolUseId = request.params._meta?.["claudecode/toolUseId"];
   try {
     return await tools.call(request.params.name, request.params.arguments, {
-      signal: AbortSignal.any([extra.signal, closing.signal])
+      signal: AbortSignal.any([extra.signal, closing.signal]),
+      toolUseId: typeof toolUseId == "string" ? toolUseId : void 0
     });
   } catch {
     throw new McpError(ErrorCode.InvalidParams, "Unknown tool");
@@ -24857,7 +24983,7 @@ server.oninitialized = () => {
   });
 };
 function connectToReachPath() {
-  let { signal } = closing, state = null, following = !1, syncing = !1, again = !1, window = createInstance({
+  let { signal } = closing, state = null, following = !1, syncing = !1, syncAgain = !1, window = createInstance({
     id: instanceId,
     api,
     details: {
@@ -24890,7 +25016,7 @@ function connectToReachPath() {
       case "task.available":
         return void notices.available({ ...event.data, requested_by: event.data.requested_by.name });
       case "task.answered":
-        tools.status().active_task_id === event.data.task_id && notices.answered(event.data);
+        tools.hearsAnswers(event.data.task_id) && notices.answered(event.data);
         return;
       case "task.cancelled":
         tools.cancelled(event.data.task_id) && notices.cancelled(event.data);
@@ -24900,16 +25026,14 @@ function connectToReachPath() {
     }
   }
   async function sync() {
-    if (again = !0, !syncing) {
+    if (syncAgain = !0, !syncing) {
       syncing = !0;
       try {
-        for (; again && !signal.aborted; ) {
-          if (again = !1, state !== "connected" && await window.refresh(), state !== "connected") continue;
-          let { tasks } = await api.get(paths.tasks(), TaskListResponse, { signal, retries: 0 });
-          for (let task of tasks)
-            await notices.available({ task_id: task.id, kind: task.kind, requested_by: task.requested_by.name });
-          for (let answer of await tools.newAnswers(signal)) await notices.answered(answer);
-        }
+        for (; syncAgain && !signal.aborted; )
+          if (syncAgain = !1, state !== "connected" && await window.refresh(), state === "connected") {
+            for (let task of await waitingTasks(0)) await notices.available(task.notice);
+            for (let answer of await tools.newAnswers(signal)) await notices.answered(answer);
+          }
       } catch (error62) {
         error62 instanceof ApiError && error62.code === "session_not_connected" && (state = "disconnected");
       } finally {
