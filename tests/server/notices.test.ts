@@ -49,6 +49,16 @@ describe("notices", () => {
     expect(sent[0].params.content).toBe("You have a ReachPath task from Ada. Call task_accept to read it.");
   });
 
+  it("can announce a waiting task again, and counts that as announced", async () => {
+    const { sent, notices } = setup();
+    const task = { task_id: id, kind: "question", requested_by: "Ada" } as const;
+    await notices.available(task, { again: true });
+    await notices.available(task);
+    await notices.available(task, { again: true });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+  });
+
   it("announces each answer once and a cancellation once", async () => {
     const { sent, notices } = setup();
     await notices.answered({ task_id: id, question_id: "q1" });

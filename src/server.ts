@@ -4,11 +4,12 @@ import { hostname } from "node:os";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { createAgain } from "./again.ts";
 import { ApiError, createApi } from "./api.ts";
 import { claudeCodeVersion, isSupported, loadConfig } from "./config.ts";
 import { paths, type SessionState, TaskListResponse } from "./contract.ts";
 import { followEvents } from "./events.ts";
-import { cleanupGuardStates } from "./guard-state.ts";
+import { cleanupGuardStates, findGuardSession } from "./guard-state.ts";
 import { createInstance, identifyProject, type Instance, ulid } from "./instance.ts";
 import { createLog } from "./log.ts";
 import { type ChannelNotice, createNotices } from "./notices.ts";
@@ -75,6 +76,7 @@ const tools = createTools({
   env: process.env,
   platform: process.platform,
   supported: () => isSupported(claudeCode()),
+  onHandedOver: (id, how) => void again.handedOver(id, how),
   log,
 });
 
@@ -84,6 +86,24 @@ const server = new Server(
 );
 const claudeCode = () => claudeCodeVersion(server.getClientVersion());
 const notices = createNotices((notice: ChannelNotice) => server.notification(notice));
+const waitingTasks = async (retries?: number) => {
+  const { tasks } = await api.get(paths.tasks(), TaskListResponse, {
+    signal: closing.signal,
+    ...(retries === undefined ? {} : { retries }),
+  });
+  return tasks.map((task) => ({
+    id: task.id,
+    notice: { task_id: task.id, kind: task.kind, requested_by: task.requested_by.name },
+  }));
+};
+const again = createAgain({
+  note: (id) => findGuardSession(config.dataDir, { taskId: id })?.state ?? null,
+  waiting: () => waitingTasks(),
+  announce: (task) => notices.available(task.notice, { again: true }),
+  timeScale: config.timeScale,
+  signal: closing.signal,
+  log,
+});
 
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: tools.list() }));
 server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
@@ -108,7 +128,7 @@ function connectToReachPath() {
   let state: SessionState | null = null;
   let following = false;
   let syncing = false;
-  let again = false;
+  let syncAgain = false;
 
   const window = createInstance({
     id: instanceId,
@@ -165,17 +185,15 @@ function connectToReachPath() {
 
   /** Finds what the event stream did not say. */
   async function sync() {
-    again = true;
+    syncAgain = true;
     if (syncing) return;
     syncing = true;
     try {
-      while (again && !signal.aborted) {
-        again = false;
+      while (syncAgain && !signal.aborted) {
+        syncAgain = false;
         if (state !== "connected") await window.refresh();
         if (state !== "connected") continue;
-        const { tasks } = await api.get(paths.tasks(), TaskListResponse, { signal, retries: 0 });
-        for (const task of tasks)
-          await notices.available({ task_id: task.id, kind: task.kind, requested_by: task.requested_by.name });
+        for (const task of await waitingTasks(0)) await notices.available(task.notice);
         for (const answer of await tools.newAnswers(signal)) await notices.answered(answer);
       }
     } catch (error) {

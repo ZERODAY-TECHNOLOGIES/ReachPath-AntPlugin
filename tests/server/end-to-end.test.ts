@@ -220,6 +220,29 @@ describe("the whole path", () => {
     });
   });
 
+  it.each(["task_finish", "task_release"])("announces a question again when it came during the turn that ended with %s", async (how) => {
+    const window = await connected();
+    const ask = () => mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "question" }).id;
+    const about = (id: string) => window.notices.filter((n) => n.meta.task_id === id && n.meta.kind === "question").length;
+    const turn = { prompt_id: "p1" };
+    const first = ask();
+    await window.use("task_accept", { task_id: first });
+    const [second, third, cancelled] = [ask(), ask(), ask()] as [string, string, string];
+    await until(() => [second, third, cancelled].every((id) => about(id) === 1), "the first notices");
+    await window.use(how, how === "task_finish" ? { task_id: first, outcome: "done", answer: "Yes." } : { task_id: first });
+    // The guard's note still limits this turn.
+    expect(window.guard("pre", "task_accept", { task_id: second }, turn).stdout).toContain("deny");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(about(second)).toBe(1);
+    mock.control.cancelTask(cancelled, colleague.id, "Not needed");
+    window.guard("stop", "x", {}, turn);
+    await until(() => about(second) === 2 && about(third) === 2, "the second notices");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect([second, third, cancelled].map(about)).toEqual([2, 2, 1]);
+    expect(about(first)).toBeLessThanOrEqual(1);
+    expect(window.guard("pre", "task_accept", { task_id: second }, { prompt_id: "p2" }).stdout).toBe("");
+  });
+
   it("gives one task to one of two windows on the same project", async () => {
     const first = await connected("window-1");
     const second = await connect("window-2");

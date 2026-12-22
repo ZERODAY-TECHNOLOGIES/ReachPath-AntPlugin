@@ -24,8 +24,8 @@ export function createNotices(send: (notice: ChannelNotice) => Promise<void>) {
   const sent = new Set<string>();
 
   // The server cannot know whether Claude Code delivered a notice, so a failed send is not an error.
-  async function once(key: string, content: string, meta: Record<string, string>) {
-    if (sent.has(key)) return;
+  async function once(key: string, content: string, meta: Record<string, string>, again = false) {
+    if (sent.has(key) && !again) return;
     sent.add(key);
     try {
       await send({ method: "notifications/claude/channel", params: { content, meta } });
@@ -35,14 +35,19 @@ export function createNotices(send: (notice: ChannelNotice) => Promise<void>) {
   }
 
   return {
-    async available(task: { task_id: string; kind: "question" | "task"; requested_by: string }) {
+    async available(task: { task_id: string; kind: "question" | "task"; requested_by: string }, { again = false } = {}) {
       if (!ID.test(task.task_id)) return;
       const name = cleanName(task.requested_by);
-      await once(`available ${task.task_id}`, `You have a ReachPath ${task.kind} from ${name}. Call task_accept to read it.`, {
-        task_id: task.task_id,
-        kind: task.kind,
-        requested_by: name,
-      });
+      await once(
+        `available ${task.task_id}`,
+        `You have a ReachPath ${task.kind} from ${name}. Call task_accept to read it.`,
+        {
+          task_id: task.task_id,
+          kind: task.kind,
+          requested_by: name,
+        },
+        again,
+      );
     },
     async answered(answer: { task_id: string; question_id: string }) {
       if (!ID.test(answer.task_id) || !ID.test(answer.question_id)) return;

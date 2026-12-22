@@ -75,6 +75,7 @@ function setup(replies: Record<string, Reply>, options: Partial<Parameters<typeo
     env: { CLAUDE_CODE_SESSION_ID: "s1" },
     platform: "win32",
     supported: () => true,
+    onHandedOver: () => {},
     log: () => {},
     ...options,
   });

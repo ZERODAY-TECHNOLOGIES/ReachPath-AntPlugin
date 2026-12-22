@@ -22,6 +22,7 @@ import {
 import { closeFiles, FileRefused, isSafePattern, openFiles, resolveRoots, searchFiles, uploadFile } from "./files.ts";
 import { compileGlob } from "./glob.ts";
 import { findGuardSession } from "./guard-state.ts";
+import type { HandedOver } from "./again.ts";
 import type { Log } from "./log.ts";
 import { cleanName } from "./notices.ts";
 
@@ -48,6 +49,8 @@ export type ToolsOptions = {
   platform: NodeJS.Platform;
   /** Whether this Claude Code can protect questions. Known only after initialization. */
   supported: () => boolean;
+  /** A question left this window, and the turn still has its limits. */
+  onHandedOver: (...args: Parameters<HandedOver>) => void;
   log: Log;
 };
 
@@ -89,6 +92,13 @@ export function createTools(options: ToolsOptions) {
   const task_id = Ulid.describe("The id of the ReachPath task.");
   const forget = (id: string) => {
     if (active?.id === id) active = null;
+  };
+
+  /** Whether a task that ends is a question. After a cancellation only the guard still knows it. */
+  const isQuestion = (id: string) => {
+    if (active?.id === id) return active.kind === "question";
+    const state = guardNote(id)?.state.state;
+    return state !== undefined && state !== "task";
   };
 
   /** Runs a request about a task, and forgets the task when ReachPath says it is over. */
@@ -277,6 +287,7 @@ export function createTools(options: ToolsOptions) {
       {},
       async (input, { signal }) => {
         const id = input.task_id;
+        const question = isQuestion(id);
         const file_ids: string[] = [];
         if (input.files.length) {
           if (active?.id !== id)
@@ -292,6 +303,9 @@ export function createTools(options: ToolsOptions) {
             closeFiles(files);
           }
         }
+        const over = () => {
+          if (question && active?.id !== id) options.onHandedOver(id, "finish");
+        };
         const { state } = await about(
           id,
           () =>
@@ -302,8 +316,12 @@ export function createTools(options: ToolsOptions) {
               { signal },
             ),
           ["access_revoked", "session_not_connected"],
-        );
+        ).catch((error: unknown) => {
+          over();
+          throw error;
+        });
         forget(id);
+        over();
         log("task_finished", { task_id: id, state });
         return { state };
       },
@@ -320,7 +338,9 @@ export function createTools(options: ToolsOptions) {
       {},
       async (input, { signal }) => {
         // The owner takes the window back even when ReachPath does not answer: without heartbeats the task ends there too.
+        const question = isQuestion(input.task_id);
         forget(input.task_id);
+        if (question) options.onHandedOver(input.task_id, "release");
         const { state } = await api.post(paths.release(input.task_id), { reason: mask(input.reason) }, TaskStateResponse, {
           signal,
           retries: RELEASE_RETRIES,
