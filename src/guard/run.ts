@@ -92,7 +92,8 @@ export function runGuard(
         end(parseHook(input, "SessionEnd").session_id, context);
         break;
       default:
-        return { code: 2, stdout: "", stderr: FAILED };
+        // Not 2, which would also stop a prompt. Before a tool, onFailure in hooks.json blocks on any failure.
+        return { code: 1, stdout: "", stderr: FAILED };
     }
     return { code: 0, stdout: "", stderr: "" };
   } catch {

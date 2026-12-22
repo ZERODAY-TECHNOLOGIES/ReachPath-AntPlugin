@@ -40,9 +40,9 @@ describe("pre blocks when it cannot decide", () => {
     writeFileSync(w.data, "a file");
     expect(w.pre(tool("task_accept", { task_id: TASK }))).toEqual(blocked);
   });
-  it("an unknown or missing subcommand", () => {
-    expect(runGuard("pree", "{}", w.env, 1)).toEqual(blocked);
-    expect(runGuard(undefined, "{}", w.env, 1)).toEqual(blocked);
+  it("an unknown or missing subcommand, with 1: 2 would also stop a prompt, and onFailure blocks the tool all the same", () => {
+    expect(runGuard("pree", "{}", w.env, 1)).toEqual({ ...blocked, code: 1 });
+    expect(runGuard(undefined, "{}", w.env, 1)).toEqual({ ...blocked, code: 1 });
   });
 });
 
