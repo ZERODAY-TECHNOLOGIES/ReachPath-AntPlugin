@@ -1,5 +1,6 @@
 // One conversation open in two terminals: the same session id and state file, two Claude Code processes.
 import { spawnSync } from "node:child_process";
+import { rmSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { OTHER, TASK, Window, tool, type Call } from "./helpers.ts";
 
@@ -179,48 +180,159 @@ describe("the second window clears and gives the question back from its new conv
   });
 });
 
-it("never frees a window before its own next prompt, whatever the two do", () => {
-  let seed = 7;
-  const pick = <T>(items: readonly T[]): T => items[(seed = (seed * 1103515245 + 12345) % 2147483648) % items.length] as T;
-  let freed = 0;
-  let held = 0;
-  for (let run = 0; run < 150; run += 1) {
-    w.session = `run-${run}`;
-    const windows = [{ pid: FIRST, turn: 1, limited: true }, { pid: SECOND, turn: 1, limited: true }];
-    const enter = (one: (typeof windows)[number]) => inWindow(one.pid, `${one.pid}-${one.turn}`);
-    openTwice();
-    windows.forEach((one) => Object.assign(one, { turn: one.pid === FIRST ? 0 : 1 }));
+/** Both windows had the conversation open, and searched, before the first one accepted the question. */
+const openTwiceBefore = () => {
+  inWindow(FIRST, "p0");
+  w.start("startup");
+  inWindow(SECOND, "s0");
+  w.start("resume");
+  w.prompt("s0");
+  expect(isFree()).toBe(true);
+  inWindow(FIRST, "p1");
+  w.accept("question");
+  w.prompt("p1");
+  w.record(accept, "ok");
+  inWindow(SECOND, "s1");
+};
+
+/** What /clear does in the window that is current: its conversation ends and a new one begins. */
+const clear = (session: string) => {
+  w.run("end", w.body("SessionEnd", { reason: "clear" }));
+  w.session = session;
+  w.start("clear");
+};
+
+it("keeps the first window limited when the second one is refused a tool, clears and gives the question back", () => {
+  openTwiceBefore();
+  expect(isFree()).toBe(false);
+  clear("cleared");
+  giveBack();
+  w.session = "session-1";
+  inWindow(FIRST, "p1");
+  expect(isFree()).toBe(false);
+  w.fail(finish, "task_taken");
+  w.stop();
+  inWindow(FIRST, "p2");
+  expect(isFree()).toBe(true);
+  expect(w.stateName()).toBe("none");
+});
+
+it("does not count a window in the turn of the question once a later turn without tools has ended there", () => {
+  openTwice();
+  giveBack();
+  w.stop();
+  inWindow(SECOND, "s2");
+  w.stop();
+  inWindow(FIRST, "p1");
+  w.stop();
+  inWindow(FIRST, "p2");
+  expect(w.refusal(tool("task_accept", { task_id: OTHER }))).toBeNull();
+});
+
+it("lets both windows accept a task again after each one's next turn", () => {
+  openTwice();
+  giveBack();
+  w.stop();
+  inWindow(FIRST, "p1");
+  w.stop();
+  for (const turn of [2, 3]) {
+    for (const [pid, prompt] of [[SECOND, `s${turn}`], [FIRST, `p${turn}`]] as const) {
+      inWindow(pid, prompt);
+      expect(isFree()).toBe(true);
+      w.stop();
+    }
+  }
+  for (const [pid, prompt] of [[SECOND, "s4"], [FIRST, "p4"]] as const) {
+    inWindow(pid, prompt);
+    const other = tool("task_accept", { task_id: OTHER });
+    expect(w.refusal(other)).toBeNull();
+    w.fail(other, "not_found");
+  }
+});
+
+it.each([7, 11, 1234])("frees a window with its own next prompt and not before, whatever the two do (%i)", (start) => {
+  let seed = start;
+  const pick = <T>(items: readonly T[]): T => items[Math.floor((seed = (seed * 1103515245 + 12345) % 2147483648) / 65536) % items.length] as T;
+  const other = tool("task_accept", { task_id: OTHER });
+  w.historyWaitMs = 1;
+  const seen = { freed: 0, held: 0, cleared: 0, accepted: 0, refused: 0 };
+  for (let run = 0; run < 60; run += 1) {
+    const shared = `run-${run}`;
+    rmSync(w.data, { recursive: true, force: true }); // a question left open by an earlier run would count
+    w.session = shared;
+    /** `limited`: in the turn that holds the question. `stopped`: that turn was seen to end. `sure`: nothing may limit it.
+     * `seen`: the guard had an event from it since. `unnamed`: its turn already had a Stop without a prompt id; a second one ends a later turn. */
+    const first = { name: "first", pid: FIRST, turn: 1, session: shared, limited: true, stopped: false, sure: false, seen: false, unnamed: false };
+    const second = { ...first, name: "second", pid: SECOND };
+    const windows = [first, second];
+    pick([openTwice, openTwiceBefore])();
+    expect(isFree()).toBe(false); // from here on the guard knows the second window
+    const enter = (one: typeof first) => {
+      inWindow(one.pid, `${one.name}-${one.turn}`);
+      w.session = one.session;
+    };
+    const here = () => windows.filter((one) => one.session === shared);
     let handed = false;
     const log: string[] = [];
-    for (let step = 0; step < 14; step += 1) {
+    for (let step = 0; step < 20; step += 1) {
       const one = pick(windows);
       enter(one);
-      const action = pick(["call", "call", "stop", "stop", "prompt", "release", "finish", "accept", "reopen"]);
-      log.push(`${one.pid === FIRST ? "first" : "second"} ${action}`);
-      if (action === "stop") w.stop({ prompt_id: pick([w.prompt_id, w.prompt_id, undefined]) });
-      else if (action === "prompt") {
+      const isHere = one.session === shared;
+      const action = pick(["call", "stop", "stop", "next", "next", "prompt", "release", "finish", "again", "other", "other", "clear", "clear and release", "reopen"]);
+      log.push(`${one.name} ${action}`);
+      const context = log.join(", ");
+      if (action === "stop" || action === "next") {
+        const prompt_id = action === "next" || one.unnamed ? w.prompt_id : pick([w.prompt_id, undefined]);
+        one.unnamed ||= prompt_id === undefined;
+        w.stop({ prompt_id });
+        if (handed && one.limited) one.stopped = prompt_id !== undefined;
+        // It may be the turn of the question again, so either answer is right.
+        if (prompt_id === undefined && isHere) one.sure = false;
+        else if (one.sure) one.seen = true;
+      }
+      if (action === "next" || action === "prompt") {
         one.turn += 1;
-        if (handed) one.limited = false;
-      } else if (action === "reopen") {
-        w.run("end", w.body("SessionEnd", { reason: "other" }));
-        w.start("resume");
-        one.turn += 1;
-        if (handed) one.limited = false;
-      } else if (action === "release" || action === "finish") {
+        one.unnamed = false;
+        if (handed && isHere) {
+          one.sure ||= one.stopped;
+          one.limited = false;
+        }
+      } else if ((action === "release" || action === "finish") && isHere) {
         const call = action === "release" ? release : finish;
         if (w.refusal(call) === null) w.post(call, { ok: true });
         handed = true;
-      } else if (action === "accept" && !handed) w.accept("question");
+      } else if (action === "again" && isHere && !handed) w.accept("question");
+      else if (action === "other") {
+        const isAccepted = w.refusal(other) === null;
+        if (isHere && here().some(({ limited }) => limited)) expect(isAccepted, context).toBe(false);
+        if (!isHere || here().every((each) => each === one ? each.sure : each.sure && each.seen)) expect(isAccepted, context).toBe(true);
+        seen[isAccepted ? "accepted" : "refused"] += 1;
+        if (isAccepted) w.fail(other, "not_found");
+      } else if (action.startsWith("clear") && isHere) {
+        one.session = `${shared}-${step}`;
+        clear(one.session);
+        Object.assign(one, { limited: false, sure: true, unnamed: false });
+        if (action === "clear and release") w.post(release, { ok: true });
+        seen.cleared += 1;
+      } else if (action === "reopen") {
+        w.run("end", w.body("SessionEnd", { reason: "other" }));
+        one.session = shared;
+        one.turn += 1;
+        enter(one);
+        w.start("resume");
+        Object.assign(one, { limited: !handed, stopped: false, sure: false, seen: false, unnamed: false });
+      }
       for (const each of windows) {
+        if (pick([true, false])) continue;
         enter(each);
-        if (!each.limited) freed += isFree() ? 1 : 0;
-        else {
-          held += 1;
-          expect(isFree(), `${log.join(", ")}: ${each.pid === FIRST ? "first" : "second"}`).toBe(false);
-        }
+        const isIt = isFree();
+        if (each.limited) expect(isIt, `${context}: ${each.name}`).toBe(false);
+        if (each.sure) expect(isIt, `${context}: ${each.name}`).toBe(true);
+        if (each.sure) each.seen = true;
+        if (isIt) seen.freed += 1;
+        else seen.held += 1;
       }
     }
   }
-  expect(held).toBeGreaterThan(500);
-  expect(freed).toBeGreaterThan(200);
-}, 30_000);
+  for (const [what, count] of Object.entries(seen)) expect(count, what).toBeGreaterThan(20);
+}, 60_000);

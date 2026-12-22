@@ -39,6 +39,9 @@ export type GuardRead =
   | { status: "ok"; state: GuardState }
   | { status: "unreadable"; reason: "corrupt" | "version" | "io" };
 
+/** The `ended_prompt` of a window that went on to a later prompt: the question no longer limits it. */
+export const DONE = "*";
+
 const SESSION_ID = /^[A-Za-z0-9-]{1,64}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_AGE_MS = 7 * DAY_MS;
@@ -407,9 +410,26 @@ function ofThisProcess(found: FoundSession[], { env = process.env, ppid = proces
   return siblings[0] ?? found.find((entry) => entry.sessionId === env["CLAUDE_CODE_SESSION_ID"]) ?? null;
 }
 
+/** A process id used again by another program only keeps the limits longer. */
+export function isRunning(pid: number): boolean {
+  if (pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/** Those of `others` that still have the question in front of them. */
+export function stillLimited(others: GuardState["others"]): GuardState["others"] {
+  return Object.fromEntries(Object.entries(others).filter(([pid, ended]) => ended !== DONE && isRunning(Number(pid))));
+}
+
 /**
  * Deletes what other sessions of the same Claude Code process, as before /clear, still say about a task that is over.
- * Their conversations still hold a question's text, and a copy of one may be made later, so that is remembered.
+ * A file that also limits another window stays. The conversations still hold a question's text, and a copy of one may be
+ * made later, so that is remembered.
  * `keepSession` must be the session id a hook reported: deleting the current file would free the window in mid turn.
  */
 export function dropOtherSessions(dataDir: string, options: { taskId: string; keepSession: string; hostPid: number }): void {
@@ -420,6 +440,8 @@ export function dropOtherSessions(dataDir: string, options: { taskId: string; ke
     if (sessionId === keepSession || !matches(state)) continue;
     updateGuardState(dataDir, sessionId, (read) => {
       if (read.status !== "ok" || !matches(read.state)) return undefined;
+      // Another window is still at work in that conversation, and hands the question over itself.
+      if (Object.keys(stillLimited(read.state.others)).length > 0) return { ...read.state, host_left: true };
       if (read.state.state === "question" || read.state.state === "accepting") {
         const { tasks, left } = readHistory(dataDir, sessionId);
         // The same question may have been given back there before, and accepted again since.

@@ -38,6 +38,8 @@ The protection for questions runs on Node.js before every tool. If Claude Code c
 
 A conversation that is resumed without being saved to disk, for example with `--no-session-persistence`, works as usual. A fork that is not saved works too, unless another conversation on this computer still holds a ReachPath question. Then the plugin cannot tell whether that question is in the fork too, and it blocks the tools. Type `/reachpath:stop` to free the window, or start a new session. So that later forks are not blocked, answer the question or type `/reachpath:stop` in the window where it is open. If no window has that conversation open any more, open it with `claude --resume` and type `/reachpath:stop` there. The message names the conversation when it can.
 
+Keep each conversation open in one window only: if a window is killed during a question and another program later gets its process number, the next window on that conversation can be limited for its first turn and refuse new tasks, which `/clear` or a new session solves.
+
 ## Tools Claude gets
 
 `tasks_list`, `task_accept`, `task_progress`, `task_ask`, `task_answers`, `task_finish` and `task_release` for the work, `crm_search` and `crm_get` for reading companies. On macOS and Linux there is also `project_search`, which finds files in the shared folders while a question is being answered.

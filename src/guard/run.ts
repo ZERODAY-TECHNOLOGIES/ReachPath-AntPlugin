@@ -2,15 +2,18 @@
 import { statSync } from "node:fs";
 import { basename } from "node:path";
 import {
+  DONE,
   GUARD_VERSION,
   deleteGuardState,
   dropOtherSessions,
   endPermissionMode,
+  isRunning,
   listGuardStates,
   listLeftBehind,
   readGuardState,
   readHistory,
   sleep,
+  stillLimited,
   updateGuardState,
   updateHistory,
   writePermissionMode,
@@ -65,9 +68,6 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** Stands for the prompt of a turn that stopped without naming one. */
 const NO_ID = "?";
-
-/** Stands for it in a window that went on to a later prompt: the question no longer limits it. */
-const DONE = "*";
 
 export function runGuard(
   command: string | undefined,
@@ -540,6 +540,11 @@ function stop({ session_id, raw }: HookInput, context: Context): void {
       // Without any ids, a second stop that no Stop hook caused is the end of a later turn.
       const mine = seenBy(context.hostPid, read.state);
       const isLater = ended_prompt === NO_ID && mine.ended_prompt === NO_ID && raw["stop_hook_active"] === false;
+      // The end of a later turn, which the question did not limit.
+      if (turnIsOver({ prompt_id: promptId(raw) }, mine)) {
+        updateHistory(context.data, session_id, { checked: true });
+        return withoutLimits(mine);
+      }
       return isLater ? withoutLimits(mine) : { ...mine, ended_prompt, waiting: false, updated_at: now() };
     }
     return read.state.waiting ? { ...read.state, waiting: false, updated_at: now() } : undefined;
@@ -559,7 +564,7 @@ function seenBy(pid: number, state: GuardState): GuardState {
 
 /** What stays when this process is free of the question: null, unless another window is still in the turn that held it. */
 function withoutLimits(state: GuardState): GuardState | null {
-  const others = Object.fromEntries(Object.entries(state.others).filter(([pid, ended]) => ended !== DONE && isRunning(Number(pid))));
+  const others = stillLimited(state.others);
   return Object.keys(others).length === 0 ? null : { ...state, ended_prompt: DONE, others, updated_at: now() };
 }
 
@@ -582,18 +587,7 @@ function closedBy(pid: number, state: GuardState): GuardState | null | undefined
   return { ...state, others };
 }
 
-/** A process id used again by another program only keeps the limits longer. */
-function isRunning(pid: number): boolean {
-  if (pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-
-function turnIsOver(call: ToolCall, state: GuardState): boolean {
+function turnIsOver(call: Pick<ToolCall, "prompt_id">, state: GuardState): boolean {
   if (state.state === "closing" && state.ended_prompt === DONE) return true;
   return state.state === "closing" && !["", NO_ID].includes(state.ended_prompt) && call.prompt_id !== "" && call.prompt_id !== state.ended_prompt;
 }
