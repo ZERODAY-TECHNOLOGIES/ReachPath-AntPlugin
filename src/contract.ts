@@ -40,6 +40,8 @@ export const TIMING = {
   /** Without a heartbeat for this long, a window shows as offline. */
   offlineSeconds: 90,
   leaseSeconds: 90,
+  /** A reported permission mode counts for this long. */
+  permissionModeSeconds: 90,
   /** How often to call `GET /tasks` while there is no event stream. */
   pollSeconds: 15,
   pingSeconds: 20,
@@ -196,10 +198,16 @@ export type RegisterResponse = z.infer<typeof RegisterResponse>;
  * The lease of a task is extended only by a heartbeat that names it in
  * `active_task_id`. Heartbeats, closing and the event stream work in every
  * session state; all the other routes need `connected`.
+ *
+ * The newest mode reported by a heartbeat or an accept decides whether a
+ * colleague's task may go straight to the queue. After
+ * `TIMING.permissionModeSeconds` without a report, the mode is `unknown`.
  */
 export const HeartbeatRequest = z.strictObject({
   active_task_id: Ulid.nullable(),
   waiting_in_window: z.boolean(),
+  /** The mode right now; `unknown` when the plugin cannot tell. */
+  permission_mode: PermissionMode,
 });
 export type HeartbeatRequest = z.infer<typeof HeartbeatRequest>;
 
@@ -364,6 +372,7 @@ export const errorStatus = {
   session_not_connected: 403,
   not_found: 404,
   task_taken: 409,
+  window_busy: 409,
   task_closed: 409,
   needs_owner_approval: 409,
   task_expired: 410,
@@ -386,6 +395,7 @@ export const errorMessages: Record<ErrorCode, string> = {
   session_not_connected: "This window is not connected. Confirm it in ReachPath first.",
   not_found: "Not found.",
   task_taken: "Already taken by another window.",
+  window_busy: "This window is already working on another task. Finish or release it first.",
   task_closed: "This task is already closed.",
   needs_owner_approval: "This task needs the window owner's approval in ReachPath.",
   task_expired: "This task has expired.",

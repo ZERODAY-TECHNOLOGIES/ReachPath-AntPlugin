@@ -52,9 +52,13 @@ describe("requests", () => {
     expect(FinishRequest.safeParse({ ...body, outcome: "cancelled" }).success).toBe(false);
   });
 
-  it("needs both heartbeat fields, with null for no active task", () => {
-    expect(HeartbeatRequest.safeParse({ active_task_id: null, waiting_in_window: false }).success).toBe(true);
-    expect(HeartbeatRequest.safeParse({ waiting_in_window: false }).success).toBe(false);
+  it("needs every heartbeat field, with null for no active task", () => {
+    const beat = { active_task_id: null, waiting_in_window: false, permission_mode: "default" };
+    expect(HeartbeatRequest.parse(beat)).toEqual(beat);
+    for (const name of Object.keys(beat)) {
+      expect(HeartbeatRequest.safeParse({ ...beat, [name]: undefined }).success, name).toBe(false);
+    }
+    expect(HeartbeatRequest.safeParse({ ...beat, permission_mode: "everything" }).success).toBe(false);
   });
 
   it("takes a file name, never a path", () => {
@@ -96,6 +100,7 @@ describe("responses", () => {
       session_not_connected: 403,
       not_found: 404,
       task_taken: 409,
+      window_busy: 409,
       task_closed: 409,
       needs_owner_approval: 409,
       task_expired: 410,
