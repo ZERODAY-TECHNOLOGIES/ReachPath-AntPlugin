@@ -61,6 +61,13 @@ describe("dist", () => {
     }
   });
 
+  // As when hooks.json is newer than the guard. Before a tool, onFailure in hooks.json turns every failure into a refusal.
+  it("fails without blocking for a word it does not know", () => {
+    expect(runDist("something-new", JSON.stringify(common("UserPromptSubmit")))).toMatchObject({ status: 1, stdout: "" });
+    const { hooks } = JSON.parse(readFileSync(`${root}hooks/hooks.json`, "utf8"));
+    expect(hooks.PreToolUse).toMatchObject([{ matcher: "*", hooks: [{ onFailure: "block" }] }]);
+  });
+
   it("has a guard that blocks nothing when no question is in progress", () => {
     const guard = (command: string, event: string, tool_name: string, tool_input: object, extra: object = {}) =>
       runDist(command, JSON.stringify({ ...common(event), tool_name, tool_input, ...extra }));

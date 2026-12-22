@@ -530,7 +530,7 @@ function runGuard(command, input2, env, hostPid) {
         end(parseHook(input2, "SessionEnd").session_id, context);
         break;
       default:
-        return { code: 2, stdout: "", stderr: FAILED };
+        return { code: 1, stdout: "", stderr: FAILED };
     }
     return { code: 0, stdout: "", stderr: "" };
   } catch {

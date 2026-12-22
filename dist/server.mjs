@@ -23497,9 +23497,11 @@ function createAgain(options) {
   }
   return {
     async handedOver(taskId, how, kind) {
-      how === "release" && givenBack.add(taskId);
-      let key = `${how} ${taskId}`;
-      if (!done.has(key) && (done.add(key), !!await isFree(taskId, kind === "task", ++last)))
+      if (how === "release") {
+        last++, givenBack.add(taskId);
+        return;
+      }
+      if (!done.has(taskId) && (done.add(taskId), !!await isFree(taskId, kind === "task", ++last)))
         try {
           for (let task of await waiting()) {
             if (signal.aborted) return;
