@@ -24735,7 +24735,9 @@ ${task.text}`,
         readOnlyHint: entry.readOnly,
         destructiveHint: !1,
         openWorldHint: entry.name !== "project_search"
-      }
+      },
+      // The guard can refuse ToolSearch, and then the way out must not depend on it.
+      ...entry.name === "task_release" ? { _meta: { "anthropic/alwaysLoad": !0 } } : {}
     })),
     async call(name, args, context = {}) {
       let entry = all.find((candidate) => candidate.name === name);
