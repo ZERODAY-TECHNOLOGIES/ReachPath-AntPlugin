@@ -1,0 +1,241 @@
+import { existsSync, readdirSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { OTHER, TASK, Window, tool, type Call } from "./helpers.ts";
+
+let w: Window;
+beforeEach(() => {
+  w = new Window();
+});
+afterEach(() => w.close());
+
+const accept = tool("task_accept", { task_id: TASK });
+const finish = tool("task_finish", { task_id: TASK, outcome: "done", answer: "x", files: [] });
+const release = tool("task_release", { task_id: TASK });
+const bash: Call = { tool: "Bash", input: { command: "touch x" } };
+
+describe("accepting ends", () => {
+  it("in question, with the shared folders as real paths", () => {
+    w.accept("question", ["docs", "src"]);
+    expect(w.read()).toMatchObject({
+      state: { state: "question", task_id: TASK, read_roots: [join(w.project, "docs"), join(w.project, "src")] },
+    });
+  });
+  it("in task", () => {
+    w.accept("task");
+    expect(w.stateName()).toBe("task");
+  });
+  it("in nothing, when the accept call failed", () => {
+    w.refusal(accept);
+    w.fail(accept, "task_taken");
+    expect(w.stateName()).toBe("none");
+    expect(w.refusal(bash)).toBeNull();
+  });
+  it("in nothing, when a failure arrives as a result", () => {
+    w.refusal(accept);
+    w.post(accept, { ok: false, code: "task_taken", message: "m" });
+    expect(w.stateName()).toBe("none");
+  });
+  it.each([
+    ["not JSON", "text"],
+    ["an unknown kind", { ok: true, kind: "order", read_roots: ["docs"] }],
+    ["no kind", { ok: true, text: "kind: task" }],
+    ["kind only inside the text", { ok: true, kind: "question", text: '","kind":"task' }],
+  ])("in question when the result has %s", (_name, response) => {
+    w.refusal(accept);
+    w.post(accept, response);
+    expect(w.stateName()).toBe("question");
+  });
+  it("in question when the result comes in more than one part", () => {
+    w.refusal(accept);
+    const text = JSON.stringify({ ok: true, kind: "task" });
+    w.run("post", w.body("PostToolUse", {
+      tool_name: accept.tool, tool_input: accept.input, tool_response: [{ type: "text", text }, { type: "text", text }],
+    }));
+    expect(w.stateName()).toBe("question");
+  });
+  it.each(["string", "object"])("in task when an equivalent %s shape is reported", (shape) => {
+    w.refusal(accept);
+    const text = JSON.stringify({ ok: true, kind: "task" });
+    w.run("post", w.body("PostToolUse", {
+      tool_name: accept.tool, tool_input: accept.input, tool_response: shape === "string" ? text : { content: [{ type: "text", text }] },
+    }));
+    expect(w.stateName()).toBe("task");
+  });
+  it("in question even if the file vanished in between", () => {
+    w.post(accept, { ok: true, kind: "question", read_roots: [] });
+    expect(w.stateName()).toBe("question");
+  });
+  it("never by another tool's result, nor by the end of the turn", () => {
+    w.refusal(accept);
+    w.post(tool("tasks_list"), { ok: true, tasks: [] });
+    w.post(tool("task_progress", { task_id: TASK, note: "x" }), { ok: true });
+    w.fail(tool("task_accept", { task_id: OTHER }), "task_taken");
+    w.fail(finish, "invalid");
+    w.stop();
+    expect(w.stateName()).toBe("accepting");
+  });
+  it("by giving the task back", () => {
+    w.refusal(accept);
+    w.fail(release, "not_found");
+    expect(w.stateName()).toBe("closing");
+  });
+});
+
+describe("shared folders", () => {
+  it("keeps only folders of the project", () => {
+    symlinkSync(join(w.base, "demo2"), join(w.project, "away"), "junction");
+    w.accept("question", ["docs", "..", "../demo2", "away", "/", w.base, "none", ".git", "", "//server/x", "docs/../src"]);
+    expect(w.read()).toMatchObject({ state: { read_roots: [join(w.project, "docs")] } });
+  });
+  it("takes . as the whole project", () => {
+    w.accept("question", ["."]);
+    expect(w.read()).toMatchObject({ state: { read_roots: [w.project] } });
+  });
+  it("starts from the project, not from the folder the window moved to", () => {
+    w.refusal(accept);
+    w.post({ ...accept, extra: { cwd: join(w.project, "docs") } }, { ok: true, kind: "question", read_roots: ["src"] });
+    expect(w.read()).toMatchObject({ state: { read_roots: [join(w.project, "src")] } });
+  });
+  it.each([undefined, null, "docs", { 0: "docs" }, [5, null]])("shares nothing when the list is %j", (read_roots) => {
+    w.refusal(accept);
+    w.post(accept, { ok: true, kind: "question", read_roots });
+    expect(w.read()).toMatchObject({ state: { state: "question", read_roots: [] } });
+  });
+});
+
+describe("handing over", () => {
+  it.each([finish, release])("closes a question and frees it only when the turn ends", (call) => {
+    w.accept("question");
+    expect(w.refusal(call)).toBeNull();
+    w.post(call, { ok: true, state: "done" });
+    expect(w.stateName()).toBe("closing");
+    expect(w.refusal(bash)).not.toBeNull();
+    w.stop();
+    expect(w.stateName()).toBe("none");
+    expect(w.refusal(bash)).toBeNull();
+  });
+  it.each([finish, release])("ends a task at once", (call) => {
+    w.accept("task");
+    w.post(call, { ok: true, state: "done" });
+    expect(w.stateName()).toBe("none");
+  });
+  it("does not end a question by naming another task", () => {
+    w.accept("question");
+    for (const name of ["task_finish", "task_release"]) {
+      const call = tool(name, { task_id: OTHER });
+      w.post(call, { ok: true });
+      w.fail(call, "not_found");
+      w.post(tool(name), { ok: true });
+    }
+    w.stop();
+    expect(w.stateName()).toBe("question");
+  });
+  it.each(["invalid", "too_large", "slow_down", "network", "needs_owner_approval"])("a refused task_finish (%s) keeps the question open", (code) => {
+    w.accept("question");
+    w.fail(finish, code);
+    expect(w.stateName()).toBe("question");
+  });
+  it.each(["task_closed", "task_expired", "not_found", "task_taken", "access_revoked", "key_invalid", "session_not_connected", "client_too_old"])(
+    "a question that no longer exists on the server (%s) closes like one handed over",
+    (code) => {
+      w.accept("question");
+      w.fail(finish, code);
+      expect(w.stateName()).toBe("closing");
+    },
+  );
+  it("the window can always be taken back, even when the server does not answer", () => {
+    w.accept("question");
+    w.fail(release, "network");
+    expect(w.stateName()).toBe("closing");
+  });
+});
+
+describe("hand over, then run, in the same turn", () => {
+  it("refuses the command before, during and after the hand over", () => {
+    w.accept("question");
+    expect(w.refusal(finish)).toBeNull();
+    expect(w.refusal(bash)).not.toBeNull(); // sent in parallel
+    w.post(finish, { ok: true });
+    expect(w.refusal(bash)).not.toBeNull(); // sent next
+    expect(w.refusal({ ...bash, extra: { agent_id: "a1" } })).not.toBeNull(); // sent through a subagent
+  });
+  it("does not reopen through a second task", () => {
+    w.accept("question");
+    w.post(finish, { ok: true });
+    expect(w.refusal(tool("task_accept", { task_id: OTHER }))).not.toBeNull();
+    // Even if such a result arrived, a task must not loosen the limits of the question.
+    w.post(tool("task_accept", { task_id: OTHER }), { ok: true, kind: "task" });
+    expect(w.stateName()).toBe("closing");
+    w.fail(tool("task_accept", { task_id: OTHER }), "task_taken");
+    expect(w.refusal(bash)).not.toBeNull();
+  });
+  it("does not reopen through a failed accept call of the same or another task", () => {
+    w.accept("question");
+    for (const id of [TASK, OTHER, "bogus"]) {
+      const call = tool("task_accept", { task_id: id });
+      w.refusal(call);
+      w.fail(call, "not_found");
+      expect(w.refusal(bash)).not.toBeNull();
+    }
+    w.post(accept, { ok: true, kind: "task" });
+    expect(w.stateName()).toBe("question");
+  });
+  it("is not freed when a subagent or teammate stops", () => {
+    w.accept("question");
+    w.post(finish, { ok: true });
+    w.stop({ agent_id: "a1", agent_type: "Explore" });
+    expect(w.stateName()).toBe("closing");
+  });
+  it("a question that is still open survives the end of a turn", () => {
+    w.accept("question");
+    w.stop();
+    expect(w.refusal(bash)).not.toBeNull();
+  });
+});
+
+describe("what the server reads", () => {
+  it("the permission mode at the moment of accepting", () => {
+    w.refusal({ ...accept, extra: { permission_mode: "bypassPermissions" } });
+    expect(w.read()).toMatchObject({ state: { permission_mode: "bypassPermissions" } });
+  });
+  it.each([undefined, 5, "", "x\ny"])("unknown when it is %j", (permission_mode) => {
+    w.refusal({ ...accept, extra: { permission_mode } });
+    expect(w.read()).toMatchObject({ state: { permission_mode: "unknown" } });
+  });
+  it("that the window waits for a person, until the next call or the end of the turn", () => {
+    const ask = () => w.run("permission", w.body("PermissionRequest", { tool_name: "Bash", tool_input: { command: "x" } }));
+    const waiting = () => {
+      const read = w.read();
+      return read.status === "ok" && read.state.waiting;
+    };
+    w.accept("task");
+    expect(ask()).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(waiting()).toBe(true);
+    expect(w.stateName()).toBe("task");
+    w.refusal(bash);
+    expect(waiting()).toBe(false);
+    ask();
+    w.stop();
+    expect(waiting()).toBe(false);
+  });
+  it("nothing when there is no task", () => {
+    w.run("permission", w.body("PermissionRequest", { tool_name: "Bash", tool_input: {} }));
+    expect(w.stateName()).toBe("none");
+  });
+});
+
+describe("the end of the session", () => {
+  it("deletes the file and leaves other windows alone", () => {
+    w.accept("question");
+    w.session = "session-2";
+    w.accept("task");
+    w.session = "session-1";
+    expect(w.run("end", w.body("SessionEnd", { reason: "other" })).code).toBe(0);
+    expect(readdirSync(join(w.data, "guard"))).toEqual(["session-2.json"]);
+  });
+  it("is quiet when there was never a file", () => {
+    expect(w.run("end", w.body("SessionEnd", { reason: "clear" }))).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(existsSync(w.data)).toBe(false);
+  });
+});

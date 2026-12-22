@@ -1,0 +1,34 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "*", "hooks": [
+        { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/guard.mjs", "pre"], "timeout": 5, "onFailure": "block" }
+      ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "mcp__plugin_reachpath_reachpath__task_.*", "hooks": [
+        { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/guard.mjs", "post"], "timeout": 5 }
+      ] }
+    ],
+    "PostToolUseFailure": [
+      { "matcher": "mcp__plugin_reachpath_reachpath__task_.*", "hooks": [
+        { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/guard.mjs", "post-failure"], "timeout": 5 }
+      ] }
+    ],
+    "PermissionRequest": [
+      { "matcher": "*", "hooks": [
+        { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/guard.mjs", "permission"], "timeout": 5 }
+      ] }
+    ],
+    "Stop": [
+      { "hooks": [
+        { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/guard.mjs", "stop"], "timeout": 5 }
+      ] }
+    ],
+    "SessionEnd": [
+      { "hooks": [
+        { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/guard.mjs", "end"], "timeout": 5 }
+      ] }
+    ]
+  }
+}

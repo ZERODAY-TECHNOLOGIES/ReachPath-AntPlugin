@@ -50,9 +50,10 @@ export function guardFile(dataDir: string, sessionId: string): string {
 }
 
 export function readGuardState(dataDir: string, sessionId: string): GuardRead {
+  const file = guardFile(dataDir, sessionId);
   let text: string;
   try {
-    text = readFileSync(guardFile(dataDir, sessionId), "utf8");
+    text = readFileSync(file, "utf8");
   } catch (error) {
     return codeOf(error) === "ENOENT" ? { status: "none" } : { status: "unreadable", reason: "io" };
   }
