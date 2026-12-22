@@ -59,14 +59,15 @@ async function connect(session = SESSION, timeScale = 0.1) {
         tool_name: name.includes("_") ? `mcp__plugin_reachpath_reachpath__${name}` : name,
         tool_input,
         hook_event_name: (
-          { start: "SessionStart", pre: "PreToolUse", post: "PostToolUse", "post-failure": "PostToolUseFailure", stop: "Stop", end: "SessionEnd" } as Record<string, string>
+          { start: "SessionStart", prompt: "UserPromptSubmit", pre: "PreToolUse", post: "PostToolUse", "post-failure": "PostToolUseFailure", stop: "Stop", end: "SessionEnd" } as Record<string, string>
         )[command],
         ...extra,
       }),
       { CLAUDE_PLUGIN_DATA: folder.data, CLAUDE_PROJECT_DIR: folder.project },
       process.pid,
     );
-  guard("start", "x", {}, { source: "startup" });
+  guard("start", "x", {}, { source: "startup", permission_mode: undefined });
+  guard("prompt", "x", {});
   let uses = 0;
   /** Calls a tool the way Claude Code does: hook, tool, hook. */
   const use = async (name: string, args: Record<string, unknown>) => {
@@ -325,6 +326,27 @@ describe("the whole path", () => {
     }
     expect(mock.control.getSession(window.sessionId).permissionMode).toBe("acceptEdits");
     expect(window.stderr()).not.toContain("heartbeat_failed");
+  });
+
+  it("lets a direct task start in an idle window only while its permission mode is known and safe", async () => {
+    const window = await connected(SESSION, 0.01);
+    const reports = async (mode: string) =>
+      until(() => mock.control.getSession(window.sessionId).permissionMode === mode, `the mode ${mode}`);
+    const direct = () => mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "task" }).state;
+    mock.control.configureSession(window.sessionId, { permissionMode: "unknown" });
+    await reports("default");
+    expect(direct()).toBe("queued");
+    window.guard("prompt", "x", {}, { permission_mode: "bypassPermissions" });
+    await reports("bypassPermissions");
+    expect(direct()).toBe("pending_approval");
+    window.guard("prompt", "x", {}, { permission_mode: "acceptEdits" });
+    await reports("acceptEdits");
+    expect(direct()).toBe("queued");
+    // After /clear nobody has said the mode of the new session yet.
+    window.guard("end", "x", {}, { reason: "clear" });
+    window.guard("start", "x", {}, { session_id: "after-clear", source: "clear", permission_mode: undefined });
+    await reports("unknown");
+    expect(direct()).toBe("pending_approval");
   });
 
   it("announces what was already waiting once the owner connects the window", async () => {

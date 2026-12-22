@@ -117,7 +117,7 @@ export function searchFiles(options: {
         return;
       }
       // Links are not followed: what they lead to is found in its own place, if it is shared.
-      if (isSecretName(entry.name) || entry.name === "node_modules") continue;
+      if (isSecretName(entry.name, entry.isDirectory()) || entry.name === "node_modules") continue;
       const full = join(folder, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (entry.isFile()) {

@@ -21,7 +21,7 @@ import {
 } from "./contract.ts";
 import { closeFiles, FileRefused, isSafePattern, openFiles, resolveRoots, searchFiles, uploadFile } from "./files.ts";
 import { compileGlob } from "./glob.ts";
-import { findAcceptCall, findGuardSession } from "./guard-state.ts";
+import { findAcceptCall, findGuardSession, latestPermissionMode } from "./guard-state.ts";
 import type { HandedOver } from "./again.ts";
 import type { Log } from "./log.ts";
 import { cleanName } from "./notices.ts";
@@ -512,12 +512,10 @@ export function createTools(options: ToolsOptions) {
     },
 
     status(): HeartbeatRequest {
-      // Without a task the guard writes no note, and a note about another task may be from another session.
-      const state = active ? guardNote(active.id)?.state : undefined;
       return {
         active_task_id: active?.id ?? null,
-        waiting_in_window: state?.waiting === true,
-        permission_mode: toPermissionMode(state?.permission_mode),
+        waiting_in_window: active !== null && guardNote(active.id)?.state.waiting === true,
+        permission_mode: toPermissionMode(latestPermissionMode(dataDir)),
       };
     },
     /** Whether an answer about this task may reach the conversation of this window. */

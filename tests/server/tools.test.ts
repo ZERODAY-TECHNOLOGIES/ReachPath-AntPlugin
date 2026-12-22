@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApiError } from "../../src/api.ts";
+import { writePermissionMode } from "../../src/guard-state.ts";
 import { redact } from "../../src/redact.ts";
 import { createTools } from "../../src/tools.ts";
 
@@ -209,9 +210,9 @@ describe("tasks", () => {
       read_roots: [],
     });
     expect(calls[0]!.body).toEqual({ instance_id: "01JFABC0000000000000000001", permission_mode: "plan" });
-    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: false, permission_mode: "plan" });
+    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: false, permission_mode: "unknown" });
     guard("task", { waiting: true });
-    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: true, permission_mode: "plan" });
+    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: true, permission_mode: "unknown" });
   });
 
   it("reports an unknown permission mode without a guard note", async () => {
@@ -220,22 +221,23 @@ describe("tasks", () => {
     expect(calls[0]!.body.permission_mode).toBe("unknown");
   });
 
-  it("reports the current permission mode with every heartbeat, and never that of another session", async () => {
+  it("reports the mode of the newest session of this process with every heartbeat, with or without a task", async () => {
     guard("accepting", { permission_mode: "default" });
     const { call, tools } = setup({ [t("accept")]: accepted() });
+    const mode = () => tools.status().permission_mode;
     expect(tools.status()).toEqual({ active_task_id: null, waiting_in_window: false, permission_mode: "unknown" });
+    writePermissionMode(data, "s1", { permissionMode: "acceptEdits", hostPid: process.ppid });
+    writePermissionMode(data, "s9", { permissionMode: "bypassPermissions", hostPid: process.ppid + 1 });
+    expect(mode()).toBe("acceptEdits");
     await call("task_accept", { task_id: task });
-    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: false, permission_mode: "default" });
-    guard("task", { permission_mode: "bypassPermissions", waiting: true });
-    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: true, permission_mode: "bypassPermissions" });
-    guard("task", { permission_mode: "something new" });
-    expect(tools.status().permission_mode).toBe("unknown");
-    guard("task", { task_id: other, permission_mode: "default" });
-    expect(tools.status().permission_mode).toBe("unknown");
-    guard("task", { host_pid: 1, permission_mode: "default" });
-    writeFileSync(join(data, "guard", "s2.json"), readFileSync(join(data, "guard", "s1.json")));
-    rmSync(join(data, "guard", "s1.json"));
-    expect(tools.status().permission_mode).toBe("unknown");
+    guard("task", { waiting: true });
+    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: true, permission_mode: "acceptEdits" });
+    // As after /clear: the older note about the task says nothing about the new session.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    writePermissionMode(data, "s2", { permissionMode: "unknown", hostPid: process.ppid, begins: true });
+    expect(mode()).toBe("unknown");
+    writePermissionMode(data, "s2", { permissionMode: "something new", hostPid: process.ppid });
+    expect(mode()).toBe("unknown");
   });
 
   it("says that a task can be accepted later when this project is busy with another", async () => {
@@ -662,6 +664,9 @@ describe("project_search", () => {
     });
     expect(await search({ pattern: "docs/*.{md,txt}", text: "THE GUIDE" }, ["."])).toMatchObject({ files: ["docs/guide.md"] });
     expect(await search({ pattern: "**/*" }, [])).toMatchObject({ files: [] });
+    mkdirSync(join(project, "docs", "tokens"));
+    writeFileSync(join(project, "docs", "tokens", "colors.md"), "x");
+    expect(await search({ pattern: "colors.*" }, ["docs"])).toMatchObject({ files: ["docs/tokens/colors.md"] });
   });
   it.skipIf(process.platform === "win32")("does not follow links", async () => {
     symlinkSync(join(project, "private"), join(project, "docs", "link"));
