@@ -71,17 +71,22 @@ describe('followEvents', () => {
   })
 
   it('polls while the stream is down and stops when it is back', async () => {
-    let release = () => {}
+    let timer: NodeJS.Timeout | undefined
+    const alive = async () => new ReadableStream<Uint8Array>({
+      start(c) { timer = setInterval(() => c.enqueue(new TextEncoder().encode('event: ping\ndata: {}\n\n')), 10) },
+      cancel() { clearInterval(timer) },
+    })
     const down = async () => { throw new ApiError('unavailable', 'x') }
-    const f = follow([down, down, down, down, () => new Promise((r) => { release = () => r(new ReadableStream()) })])
-    await until(() => f.log.filter((x) => x === 'sync').length >= 3)
+    // Together the four waits are 23 s, longer than the 15 s between two checks.
+    const f = follow([down, down, down, down, alive])
+    await until(() => f.log.filter((x) => x === 'sync').length >= 1 && f.lastIds.length < 5)
     await until(() => f.lastIds.length === 5)
-    release()
-    await new Promise((r) => setTimeout(r, 60))
+    await new Promise((r) => setTimeout(r, 100))
     const settled = f.log.length
-    // The idle limit is 120 ms at this scale, so nothing else may happen within 60 ms.
-    await new Promise((r) => setTimeout(r, 45))
+    // Polling would have added several entries by now: its period is 30 ms at this scale.
+    await new Promise((r) => setTimeout(r, 200))
     expect(f.log.length).toBe(settled)
+    expect(f.lastIds).toHaveLength(5)
     f.stop()
   })
 
