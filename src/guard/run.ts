@@ -7,6 +7,7 @@ import {
   dropOtherSessions,
   endPermissionMode,
   listGuardStates,
+  listLeftBehind,
   readGuardState,
   readHistory,
   sleep,
@@ -44,8 +45,12 @@ const SEARCH =
   "ReachPath question in progress: this folder is too large to check or holds files that may not be searched. Search a subfolder, or use Glob and Read.";
 const CLOSING = "This ReachPath question was handed over. Its limits end with this turn: stop here.";
 const UNREADABLE = "ReachPath's guard state cannot be read, so it cannot tell what is allowed. Use /reachpath:stop, or start a new session.";
-const UNCHECKED =
-  "ReachPath cannot read this conversation, so it cannot tell whether a question is open in it. Use /reachpath:stop, or start a new session.";
+const unchecked = (source: string | undefined) =>
+  "ReachPath cannot read this conversation, so it cannot tell whether a question is open in it. Use /reachpath:stop, or start a new session." +
+  // A copy keeps the text, so this helps only the next ones.
+  (source === undefined
+    ? ""
+    : ` Another conversation still holds a question. To keep this from coming back, the user can open that one in a terminal with claude --resume ${source} and type /reachpath:stop there.`);
 const accepting = (id: string) =>
   `ReachPath task ${id} is being accepted: only ReachPath tools are allowed. Accept it again, or use /reachpath:stop to leave.`;
 const busy = (id: string) => `This window already has ReachPath task ${id}. Finish or release it first.`;
@@ -127,8 +132,8 @@ function rememberMode({ session_id, raw }: HookInput, context: Context, begins =
 
 /** Null lets the call go on to Claude Code's own permission rules. */
 function pre(call: ToolCall, context: Context): string | null {
-  const unchecked = checkHistory(call, context);
-  if (unchecked !== null) return unchecked;
+  const refusal = checkHistory(call, context);
+  if (refusal !== null) return refusal;
   goOn(call, context);
   settleAccept(call, context);
   if (call.own === "task_accept") return preAccept(call, context);
@@ -201,7 +206,7 @@ function start(hook: HookInput, context: Context): string {
     updateHistory(context.data, session_id, {
       start: isStillFork ? "fork" : typeof source === "string" ? source : "",
       checked: isNew,
-      risky: !isNew && ((isStillFork && before.risky) || openElsewhere(session_id, context).length > 0),
+      risky: !isNew && ((isStillFork && before.risky) || questionHolders(session_id, context).length > 0),
       waited: "",
       ended: false,
     });
@@ -226,7 +231,8 @@ function checkHistory(call: ToolCall, context: Context): string | null {
   const history = readHistory(context.data, call.session_id);
   if (history.checked) return null;
   const elsewhere = openElsewhere(call.session_id, context);
-  const isRisky = history.risky || elsewhere.length > 0;
+  const sources = questionHolders(call.session_id, context);
+  const isRisky = history.risky || sources.length > 0;
   const path = call.raw["transcript_path"];
   // A subagent may have a file of its own, which says nothing about the window.
   const isOwnFile = !isSubagent(call.raw) || basename(String(path)) === `${call.session_id}.jsonl`;
@@ -256,7 +262,7 @@ function checkHistory(call: ToolCall, context: Context): string | null {
     if ((history.start === "" && !isRisky) || leadsOut(call)) return null;
     const before = size(transcript);
     do {
-      if (Date.now() >= deadline) return notWhole(call, context, transcript, isRisky, isOwnFile);
+      if (Date.now() >= deadline) return notWhole(call, context, transcript, { isRisky, source: sources[0], isOwnFile });
       sleep(20);
       transcript = readTranscript(path);
     } while (size(transcript) === before);
@@ -265,17 +271,20 @@ function checkHistory(call: ToolCall, context: Context): string | null {
 
 /**
  * The current prompt did not reach the disk. Claude Code writes nothing for a conversation that is not to be saved:
- * a resumed one keeps its old file, which was just searched, and a fork gets none. Such a conversation can hold a
- * question only if one was open on this computer when it began.
+ * a resumed one keeps its old file, which is whole and was just searched. A fork gets no file, or one that is not
+ * whole, so it can go on only if no conversation on this computer held a question when it began, or holds one now.
  */
 function notWhole(
-  call: ToolCall, context: Context, transcript: Buffer | string, isRisky: boolean, isOwnFile: boolean,
+  call: ToolCall,
+  context: Context,
+  transcript: Buffer | string,
+  { isRisky, source, isOwnFile }: { isRisky: boolean; source: string | undefined; isOwnFile: boolean },
 ): string | null {
   const { start } = readHistory(context.data, call.session_id);
-  const isUnsaved = typeof transcript !== "string" || (transcript === "missing" && start === "fork");
-  if (isRisky || !isUnsaved) {
+  const isSearched = typeof transcript !== "string";
+  if (isSearched ? isRisky && start !== "resume" : isRisky || transcript !== "missing" || start !== "fork") {
     noteHistory(call, context, { waited: call.prompt_id });
-    return UNCHECKED;
+    return unchecked(source);
   }
   noteHistory(call, context, isOwnFile ? { checked: true } : { waited: call.prompt_id });
   return null;
@@ -304,6 +313,12 @@ function openElsewhere(ownSession: string, context: Context) {
   return listGuardStates(context.data).filter(
     ({ sessionId, state }) => sessionId !== ownSession && state.state !== "task" && state.ended_prompt === "",
   );
+}
+
+/** The other sessions whose conversation holds a question that was not handed over there. A copy may hold it too. */
+function questionHolders(ownSession: string, context: Context): string[] {
+  const left = listLeftBehind(context.data).filter((sessionId) => sessionId !== ownSession);
+  return [...openElsewhere(ownSession, context).map(({ sessionId }) => sessionId), ...left];
 }
 
 /** After /clear the text is gone, but a window that goes on with the question can get it back, and its limits with it. */
@@ -479,8 +494,11 @@ function handedOver(call: ToolCall, context: Context): void {
     if (read.status === "unreadable") return call.own === "task_release" ? close() : undefined;
     if (read.state.task_id !== id) return undefined;
     if (read.state.state === "task") return null;
-    const { tasks } = readHistory(context.data, call.session_id);
-    if (!tasks.includes(id)) updateHistory(context.data, call.session_id, { tasks: [...tasks, id] });
+    const { tasks, left } = readHistory(context.data, call.session_id);
+    updateHistory(context.data, call.session_id, {
+      tasks: tasks.includes(id) ? tasks : [...tasks, id],
+      left: left.filter((other) => other !== id),
+    });
     return { ...read.state, state: "closing", waiting: false, updated_at: now() };
   });
   dropOtherSessions(context.data, { taskId: id, keepSession: call.session_id, hostPid: context.hostPid });

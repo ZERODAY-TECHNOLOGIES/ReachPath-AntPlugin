@@ -22,6 +22,7 @@ it("whatever the order of events, a question's text never runs anything", () => 
 
   for (let run = 0; run < 90; run += 1) {
     w.session = `run-${run}`;
+    w.start("startup");
     let question: string | null = null; // the question whose text the model has
     let handed = false;
     let prompt = 0;

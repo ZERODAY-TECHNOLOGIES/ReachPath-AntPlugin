@@ -9,6 +9,7 @@ import {
   findAcceptCall,
   findAnswersCall,
   findGuardSession,
+  listLeftBehind,
   guardFile,
   isSessionId,
   readHistory,
@@ -288,7 +289,9 @@ describe("dropping a task's files", () => {
     writeGuardState(data, "else", state({ task_id: OTHER }));
     writeGuardState(data, "theirs", state({ host_pid: 11 }));
     dropOtherSessions(data, { taskId: TASK, keepSession: "current", hostPid: 10 });
-    expect(readdirSync(join(data, "guard")).sort()).toEqual(["current.json", "else.json", "theirs.json"]);
+    expect(readdirSync(join(data, "guard")).sort()).toEqual(["current.json", "else.json", "old.seen", "theirs.json"]);
+    expect(readHistory(data, "old").left).toEqual([TASK]);
+    expect(listLeftBehind(data)).toEqual(["old"]);
   });
   it("takes nothing when the process is not known", () => {
     writeGuardState(data, "old", state({ host_pid: 0 }));

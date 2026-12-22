@@ -36,7 +36,7 @@ A ReachPath account, Claude Code 2.1.295 or later, and Node.js 20 or later, inst
 
 The protection for questions runs on Node.js before every tool. If Claude Code cannot start `node`, it blocks every tool in every window while the plugin is enabled, also when no task is open. To undo that, type `/plugin`, turn ReachPath off and close the menu. Turn it on again after `node` works.
 
-A conversation that is resumed or forked without being saved to disk, for example with `--no-session-persistence`, works as usual unless a ReachPath question was open in another conversation on this computer. Then the plugin cannot tell whether that question is in this conversation too, and it blocks the tools. Type `/reachpath:stop` to free the window, or start a new session.
+A conversation that is resumed without being saved to disk, for example with `--no-session-persistence`, works as usual. A fork that is not saved works too, unless another conversation on this computer still holds a ReachPath question. Then the plugin cannot tell whether that question is in the fork too, and it blocks the tools. Type `/reachpath:stop` to free the window, or start a new session. The message also names the other conversation: open it with `claude --resume` and type `/reachpath:stop` there, so that later forks are not blocked.
 
 ## Tools Claude gets
 

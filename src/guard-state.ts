@@ -173,6 +173,8 @@ export function listGuardStates(dataDir: string): { sessionId: string; state: Gu
 export interface GuardHistory {
   /** Questions this session itself handed over or gave back. */
   tasks: string[];
+  /** Questions given back from another session, as after /clear, while this conversation still holds their text. */
+  left: string[];
   /** How Claude Code said the session began, or "" when it said nothing. */
   start: string;
   /** True when the conversation holds no open question that the state file does not show. */
@@ -190,6 +192,7 @@ export function readHistory(dataDir: string, sessionId: string): GuardHistory {
     const raw = JSON.parse(readFileSync(historyFile(dataDir, sessionId), "utf8")) as Partial<GuardHistory> | null;
     return {
       tasks: isTextList(raw?.tasks) ? raw.tasks : [],
+      left: isTextList(raw?.left) ? raw.left : [],
       start: typeof raw?.start === "string" ? raw.start : "",
       checked: raw?.checked === true,
       risky: raw?.risky === true,
@@ -197,13 +200,27 @@ export function readHistory(dataDir: string, sessionId: string): GuardHistory {
       ended: raw?.ended === true,
     };
   } catch {
-    return { tasks: [], start: "", checked: false, risky: false, waited: "", ended: false };
+    return { tasks: [], left: [], start: "", checked: false, risky: false, waited: "", ended: false };
   }
 }
 
 /** Call it inside updateGuardState, whose lock also covers this file, except when the session is over. */
 export function updateHistory(dataDir: string, sessionId: string, change: Partial<GuardHistory>): void {
   writeWhole(dataDir, historyFile(dataDir, sessionId), { ...readHistory(dataDir, sessionId), ...change });
+}
+
+/** The sessions whose conversation still holds a question that was given back from another one. */
+export function listLeftBehind(dataDir: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(guardDir(dataDir));
+  } catch {
+    return [];
+  }
+  return names
+    .filter((name) => name.endsWith(".seen"))
+    .map((name) => name.slice(0, -5))
+    .filter((sessionId) => isSessionId(sessionId) && readHistory(dataDir, sessionId).left.length > 0);
 }
 
 function historyFile(dataDir: string, sessionId: string): string {
@@ -306,7 +323,8 @@ export function cleanupGuardStates(dataDir: string, now: number = Date.now()): n
         const read = readGuardState(dataDir, sessionId);
         if (read.status !== "ok" || read.state.state !== "task") continue;
       }
-      const settled = name.endsWith(".seen") ? readHistory(dataDir, name.slice(0, -5)).tasks : [];
+      const { tasks, left } = name.endsWith(".seen") ? readHistory(dataDir, name.slice(0, -5)) : { tasks: [], left: [] };
+      const settled = [...tasks, ...left];
       if (settled.some((id) => open.includes(id))) continue;
       if (now - statSync(path).mtimeMs <= (settled.length > 0 ? SETTLED_MAX_AGE_MS : MAX_AGE_MS)) continue;
       rmSync(path, { force: true });
@@ -383,6 +401,7 @@ function ofThisProcess(found: FoundSession[], { env = process.env, ppid = proces
 
 /**
  * Deletes what other sessions of the same Claude Code process, as before /clear, still say about a task that is over.
+ * Their conversations still hold a question's text, and a copy of one may be made later, so that is remembered.
  * `keepSession` must be the session id a hook reported: deleting the current file would free the window in mid turn.
  */
 export function dropOtherSessions(dataDir: string, options: { taskId: string; keepSession: string; hostPid: number }): void {
@@ -391,7 +410,14 @@ export function dropOtherSessions(dataDir: string, options: { taskId: string; ke
   const matches = (state: GuardState) => state.task_id === taskId && state.host_pid === hostPid;
   for (const { sessionId, state } of listGuardStates(dataDir)) {
     if (sessionId === keepSession || !matches(state)) continue;
-    updateGuardState(dataDir, sessionId, (read) => (read.status === "ok" && matches(read.state) ? null : undefined));
+    updateGuardState(dataDir, sessionId, (read) => {
+      if (read.status !== "ok" || !matches(read.state)) return undefined;
+      if (read.state.state === "question" || read.state.state === "accepting") {
+        const { left } = readHistory(dataDir, sessionId);
+        updateHistory(dataDir, sessionId, { left: [...left.filter((id) => id !== taskId), taskId] });
+      }
+      return null;
+    });
   }
 }
 

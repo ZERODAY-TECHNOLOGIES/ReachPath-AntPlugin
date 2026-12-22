@@ -1,6 +1,7 @@
-import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cleanupGuardStates } from "../../src/guard-state.ts";
 import { OTHER, TASK, Window, tool, type Call } from "./helpers.ts";
 
 let w: Window;
@@ -253,7 +254,10 @@ describe("a history that cannot be read yet", () => {
     session(mine);
   };
 
-  it.each(["fork", "resume"])("refuses everything but the way out after a %s while a question is open elsewhere", (source) => {
+  it.each([
+    ["a fork", "fork"],
+    ["a resume without a file", "resume"],
+  ])("refuses everything but the way out after %s while a question is open elsewhere", (_name, source) => {
     openQuestion();
     session("later");
     w.start(source);
@@ -265,8 +269,10 @@ describe("a history that cannot be read yet", () => {
     expect(w.refusal(list)).toBeNull();
     expect(w.refusal(at("f1", { tool: "ToolSearch", input: { query: "x" } }))).toMatch(refused);
     expect(w.refusal(at("f1", tool("task_release", { task_id: TASK })))).toBeNull();
-    w.prompt("f0");
-    expect(w.refusal(bash)).toMatch(refused); // the current prompt is not written yet
+    if (source === "fork") {
+      w.prompt("f0");
+      expect(w.refusal(bash)).toMatch(refused); // the current prompt is not written yet
+    }
     w.prompt("f1");
     expect(w.refusal(bash)).toBeNull();
   });
@@ -292,6 +298,104 @@ describe("a history that cannot be read yet", () => {
       expect(w.refusal(bash)).toBeNull();
       openQuestion();
       expect(w.refusal(at("f2"))).toBeNull();
+    });
+    it("lets a resumed one go on while a question is open elsewhere, since its file is whole and was searched", () => {
+      openQuestion();
+      w.prompt("p0");
+      w.start("resume");
+      expect(w.refusal(bash)).toBeNull();
+      expect(w.refusal(bash)).toBeNull();
+    });
+    it("does not take a fork for a resumed one, however it is opened again", () => {
+      openQuestion();
+      session("later");
+      w.start("fork");
+      w.prompt("f0");
+      w.start("resume");
+      expect(w.refusal(bash)).toMatch(refused);
+    });
+    it("names the conversation where the question is still open", () => {
+      openQuestion();
+      session("later");
+      w.start("fork");
+      expect(w.refusal(bash)).toContain("claude --resume asked");
+      session("asked");
+      w.post(finish, { ok: true });
+      w.nextPrompt();
+      expect(w.refusal({ tool: "Bash" })).toBeNull();
+      session("later");
+      w.prompt_id = "f2";
+      const after = w.refusal(at("f2"));
+      expect(after).toMatch(refused); // this copy still holds the text
+      expect(after).not.toContain("claude --resume");
+    });
+    describe("after a question was given back from another session, as after /clear", () => {
+      const release = tool("task_release", { task_id: TASK });
+      const forkIsFree = () => {
+        session(`fork-${Math.random().toString(36).slice(2)}`);
+        w.start("fork");
+        const refusal = w.refusal(bash);
+        if (refusal !== null) expect(refusal).toContain("claude --resume asked");
+        return refusal === null;
+      };
+      const giveBackElsewhere = () => {
+        openQuestion();
+        session("cleared");
+        w.start("clear");
+        w.post(release, { ok: true });
+        session("asked");
+        expect(w.stateName()).toBe("none");
+      };
+      it("refuses a fork, which may be one of the conversation that still has the text", () => {
+        giveBackElsewhere();
+        expect(forkIsFree()).toBe(false);
+        // Not a new window, nor one whose own file was searched.
+        session("new");
+        w.start("startup");
+        expect(w.refusal(bash)).toBeNull();
+        session("resumed");
+        w.prompt("p0");
+        w.start("resume");
+        expect(w.refusal(bash)).toBeNull();
+      });
+      it("until that conversation gives it back itself", () => {
+        giveBackElsewhere();
+        w.record(accept, "ok");
+        w.start("resume");
+        w.prompt("p7");
+        expect(w.refusal(at("p7"))).not.toBeNull();
+        expect(w.refusal(at("p7", release))).toBeNull();
+        w.fail(release, "not_found");
+        w.stop({ prompt_id: "p7" });
+        expect(forkIsFree()).toBe(true);
+      });
+      it("does not mark a task, or a question handed over where it was asked", () => {
+        session("asked");
+        w.start("startup");
+        w.accept("task");
+        session("cleared");
+        w.start("clear");
+        w.post(release, { ok: true });
+        expect(forkIsFree()).toBe(true);
+        openQuestion();
+        session("asked");
+        w.post(finish, { ok: true });
+        w.nextPrompt();
+        w.refusal({ tool: "Bash" });
+        expect(forkIsFree()).toBe(true);
+      });
+      it("and keeps the mark for 90 days", () => {
+        giveBackElsewhere();
+        const age = (days: number) => {
+          const t = new Date(Date.now() - days * 86_400_000);
+          utimesSync(join(w.data, "guard", "asked.seen"), t, t);
+          cleanupGuardStates(w.data);
+        };
+        age(89);
+        expect(forkIsFree()).toBe(false);
+        age(91);
+        expect(forkIsFree()).toBe(true);
+      });
     });
     it("lets a fork go on, whose file never appears", () => {
       session("later");
