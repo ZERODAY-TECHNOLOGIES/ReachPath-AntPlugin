@@ -1,0 +1,6 @@
+docs-internal/
+node_modules/
+coverage/
+*.log
+.env
+.env.*
