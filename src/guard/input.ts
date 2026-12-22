@@ -12,6 +12,8 @@ export interface ToolCall {
   tool_name: string;
   tool_input: Record<string, unknown>;
   permission_mode: string;
+  /** The prompt being answered, or "" when Claude Code did not say. */
+  prompt_id: string;
   /** The short name when the tool is one of ours, otherwise null. */
   own: string | null;
   raw: Record<string, unknown>;
@@ -37,7 +39,14 @@ export function parseToolCall(text: string, event: string): ToolCall {
   if (typeof cwd !== "string" || cwd === "" || typeof tool_name !== "string" || tool_name === "" || !isRecord(tool_input)) {
     throw new Error("unexpected hook input");
   }
-  return { session_id, cwd, tool_name, tool_input, permission_mode: permissionMode(raw), own: ownTool(tool_name, raw), raw };
+  return {
+    session_id, cwd, tool_name, tool_input, permission_mode: permissionMode(raw), prompt_id: promptId(raw), own: ownTool(tool_name, raw), raw,
+  };
+}
+
+export function promptId(raw: Record<string, unknown>): string {
+  const id = raw["prompt_id"];
+  return typeof id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(id) ? id : "";
 }
 
 export function permissionMode(raw: Record<string, unknown>): string {

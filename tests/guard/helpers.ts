@@ -111,6 +111,7 @@ export class Window {
       updated_at: "2026-01-02T03:04:05.000Z",
       waiting: false,
       host_pid: 4242,
+      ended_prompt: "",
       ...state,
     });
   }

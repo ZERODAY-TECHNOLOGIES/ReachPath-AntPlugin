@@ -31,6 +31,7 @@ const state = (over: Partial<GuardState> = {}): GuardState => ({
   updated_at: "2026-01-02T03:04:05.000Z",
   waiting: false,
   host_pid: 10,
+  ended_prompt: "",
   ...over,
 });
 const raw = (id: string, text: string) => {
@@ -72,7 +73,7 @@ describe("read, write, delete", () => {
     expect(readGuardState(data, "s1")).toEqual({ status: "none" });
   });
   it("accepts the documented shape without the added fields", () => {
-    const { waiting: _w, host_pid: _h, ...documented } = state();
+    const { waiting: _w, host_pid: _h, ended_prompt: _e, ...documented } = state();
     raw("s1", JSON.stringify(documented));
     expect(readGuardState(data, "s1")).toEqual({ status: "ok", state: state({ host_pid: 0 }) });
   });

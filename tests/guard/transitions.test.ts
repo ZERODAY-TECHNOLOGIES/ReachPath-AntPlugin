@@ -194,6 +194,43 @@ describe("hand over, then run, in the same turn", () => {
   });
 });
 
+// Another Stop hook, or /goal, can send the model back to work after our Stop hook ran. Claude Code keeps the
+// prompt_id then, and gives a new one to the next prompt or notification.
+describe("a turn that goes on after Stop", () => {
+  const at = (prompt_id: string, call: Call): Call => ({ ...call, extra: { ...call.extra, prompt_id } });
+  beforeEach(() => {
+    w.accept("question");
+    w.post(finish, { ok: true });
+    w.stop({ prompt_id: "p1" });
+  });
+  it("stays limited until the next prompt", () => {
+    expect(w.refusal(at("p1", bash))).toMatch(/this turn/);
+    w.stop({ prompt_id: "p1", stop_hook_active: true });
+    expect(w.refusal(at("p1", bash))).not.toBeNull();
+    expect(w.refusal(at("p2", bash))).toBeNull();
+    expect(w.stateName()).toBe("none");
+  });
+  it("accepts the next task only from the next prompt", () => {
+    const next = tool("task_accept", { task_id: OTHER });
+    expect(w.refusal(at("p1", next))).not.toBeNull();
+    expect(w.refusal(at("p2", next))).toBeNull();
+    expect(w.read()).toMatchObject({ state: { state: "accepting", task_id: OTHER, ended_prompt: "" } });
+  });
+  it("is not freed for the window by a subagent of an earlier prompt", () => {
+    expect(w.refusal(at("p0", { ...bash, extra: { agent_id: "a1" } }))).toBeNull();
+    expect(w.refusal(at("p1", bash))).not.toBeNull();
+  });
+  it.each([undefined, 5, ""])("stays limited when the prompt is %j", (prompt_id) => {
+    expect(w.refusal({ ...bash, extra: { prompt_id } })).not.toBeNull();
+  });
+  it("a new prompt alone does not end a turn that was never seen to stop", () => {
+    w.put({ state: "closing" });
+    expect(w.refusal(at("p2", bash))).not.toBeNull();
+    w.stop({ prompt_id: "p2" });
+    expect(w.refusal(at("p3", bash))).toBeNull();
+  });
+});
+
 describe("what the server reads", () => {
   it("the permission mode at the moment of accepting", () => {
     w.refusal({ ...accept, extra: { permission_mode: "bypassPermissions" } });

@@ -22,6 +22,8 @@ export interface GuardState {
   waiting: boolean;
   /** The Claude Code process, parent of both the hooks and the MCP server; 0 when not known. */
   host_pid: number;
+  /** While closing: the prompt whose turn was seen to stop, or "". The limits fall with the next prompt. */
+  ended_prompt: string;
 }
 
 export type GuardRead =
@@ -66,7 +68,7 @@ export function readGuardState(dataDir: string, sessionId: string): GuardRead {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return { status: "unreadable", reason: "corrupt" };
   const raw = value as Record<string, unknown>;
   if (raw["v"] !== GUARD_VERSION) return { status: "unreadable", reason: "version" };
-  const { state, task_id, read_roots, permission_mode, updated_at, waiting = false, host_pid = 0 } = raw;
+  const { state, task_id, read_roots, permission_mode, updated_at, waiting = false, host_pid = 0, ended_prompt = "" } = raw;
   if (
     !STATES.some((name) => name === state) ||
     typeof task_id !== "string" ||
@@ -75,7 +77,8 @@ export function readGuardState(dataDir: string, sessionId: string): GuardRead {
     typeof permission_mode !== "string" ||
     typeof updated_at !== "string" ||
     typeof waiting !== "boolean" ||
-    typeof host_pid !== "number"
+    typeof host_pid !== "number" ||
+    typeof ended_prompt !== "string"
   ) {
     return { status: "unreadable", reason: "corrupt" };
   }
@@ -90,6 +93,7 @@ export function readGuardState(dataDir: string, sessionId: string): GuardRead {
       updated_at,
       waiting,
       host_pid,
+      ended_prompt,
     },
   };
 }

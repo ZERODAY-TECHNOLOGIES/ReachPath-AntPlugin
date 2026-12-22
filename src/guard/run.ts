@@ -9,7 +9,7 @@ import {
   type GuardStateName,
 } from "../guard-state.ts";
 import { checkPath } from "../paths.ts";
-import { parseHook, parseToolCall, parseToolResult, permissionMode, type ToolCall } from "./input.ts";
+import { parseHook, parseToolCall, parseToolResult, permissionMode, promptId, type ToolCall } from "./input.ts";
 import { isSafePattern, mayHoldSecrets } from "./search.ts";
 
 export interface GuardOutcome {
@@ -94,6 +94,12 @@ function pre(call: ToolCall, context: Context): string | null {
   const read = readGuardState(context.data, call.session_id);
   if (read.status === "none") return null;
   if (read.status === "unreadable") return call.own === "task_release" ? null : UNREADABLE;
+  if (turnIsOver(call, read.state)) {
+    // A subagent of an earlier prompt may go on, but only the window's own next prompt ends the limits.
+    if (!isSubagent(call.raw)) updateGuardState(context.data, call.session_id, (again) =>
+      again.status === "ok" && turnIsOver(call, again.state) ? null : undefined);
+    return null;
+  }
   if (read.state.waiting) {
     try {
       setWaiting(call.session_id, context, false);
@@ -113,7 +119,7 @@ function preAccept(call: ToolCall, context: Context): string | null {
       refusal = UNREADABLE;
       return undefined;
     }
-    if (read.status === "none") return newState("accepting", id, [], call, context);
+    if (read.status === "none" || turnIsOver(call, read.state)) return newState("accepting", id, [], call, context);
     if (read.state.state === "closing") refusal = CLOSING;
     else if (read.state.task_id !== id) refusal = read.state.state === "accepting" ? accepting(read.state.task_id) : busy(read.state.task_id);
     // The same task again changes nothing: a failed call must not free a window that already has the text.
@@ -215,13 +221,25 @@ function handedOver(call: ToolCall, context: Context): void {
 function stop(input: string, context: Context): void {
   const { session_id, raw } = parseHook(input, "Stop");
   // The turn that must end is the window's own, not that of a subagent or teammate.
-  if (typeof raw["agent_id"] === "string" && raw["agent_id"] !== "") return;
+  if (isSubagent(raw)) return;
   if (readGuardState(context.data, session_id).status !== "ok") return;
   updateGuardState(context.data, session_id, (read) => {
     if (read.status !== "ok") return undefined;
-    if (read.state.state === "closing") return null;
+    if (read.state.state === "closing") {
+      // Another Stop hook can still send the model back to work under the same prompt.
+      const ended_prompt = promptId(raw);
+      return ended_prompt === "" ? null : { ...read.state, ended_prompt, waiting: false, updated_at: now() };
+    }
     return read.state.waiting ? { ...read.state, waiting: false, updated_at: now() } : undefined;
   });
+}
+
+function turnIsOver(call: ToolCall, state: GuardState): boolean {
+  return state.state === "closing" && state.ended_prompt !== "" && call.prompt_id !== "" && call.prompt_id !== state.ended_prompt;
+}
+
+function isSubagent(raw: Record<string, unknown>): boolean {
+  return typeof raw["agent_id"] === "string" && raw["agent_id"] !== "";
 }
 
 function setWaiting(sessionId: string, context: Context, waiting: boolean): void {
@@ -247,6 +265,7 @@ function newState(state: GuardStateName, id: string, roots: string[], call: Tool
     updated_at: now(),
     waiting: false,
     host_pid: context.hostPid,
+    ended_prompt: "",
   };
 }
 

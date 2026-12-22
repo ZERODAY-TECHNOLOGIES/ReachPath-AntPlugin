@@ -24,22 +24,26 @@ it("whatever the order of events, a question's text never runs anything", () => 
     w.session = `run-${run}`;
     let question: string | null = null; // the question whose text the model has
     let handed = false;
+    let prompt = 0;
+    const now = () => ({ extra: { prompt_id: `p${prompt}` } });
     const log: string[] = [];
     for (let step = 0; step < 25; step += 1) {
       const id = pick([TASK, TASK, OTHER]);
-      const action = pick(["accept", "accept", "finish", "release", "stop", "subagent stop", "permission", "answers"]);
+      const action = pick(["accept", "accept", "finish", "release", "stop", "stop, continued", "subagent stop", "permission", "answers"]);
       const result = pick(["question", "question", "task", "fail", "lost"]);
       log.push(`${action} ${id === TASK ? "A" : "B"} ${result}`);
       if (action === "stop") {
-        w.stop();
+        w.stop(now().extra);
+        prompt += 1;
         if (question !== null && handed) {
           question = null;
           freed += 1;
         }
-      } else if (action === "subagent stop") w.stop({ agent_id: "a1" });
+      } else if (action === "stop, continued") w.stop(now().extra);
+      else if (action === "subagent stop") w.stop({ agent_id: "a1" });
       else if (action === "permission") w.run("permission", w.body("PermissionRequest", { tool_name: "Bash", tool_input: {} }));
       else if (action === "accept") {
-        const call = tool("task_accept", { task_id: id });
+        const call = { ...tool("task_accept", { task_id: id }), ...now() };
         if (w.refusal(call) !== null) continue;
         // The same task always comes back as the same kind.
         const kind = question === id ? "question" : result;
@@ -52,6 +56,7 @@ it("whatever the order of events, a question's text never runs anything", () => 
         }
       } else {
         const call = tool(action === "finish" ? "task_finish" : action === "release" ? "task_release" : "task_answers", { task_id: id });
+        Object.assign(call, now());
         if (w.refusal(call) !== null) continue;
         const failed = result === "fail";
         if (failed) w.fail(call, "network");
@@ -60,8 +65,8 @@ it("whatever the order of events, a question's text never runs anything", () => 
       }
       if (question !== null) {
         const context = log.join(", ");
-        expect(w.refusal({ tool: pick(["Bash", "Write", "WebFetch", "Agent", "mcp__other__x"]) }), context).not.toBeNull();
-        expect(w.refusal({ tool: "Read", input: { file_path: join(w.project, "src", "main.ts") } }), context).not.toBeNull();
+        expect(w.refusal({ tool: pick(["Bash", "Write", "WebFetch", "Agent", "mcp__other__x"]), ...now() }), context).not.toBeNull();
+        expect(w.refusal({ tool: "Read", input: { file_path: join(w.project, "src", "main.ts") }, ...now() }), context).not.toBeNull();
       }
     }
   }
