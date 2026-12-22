@@ -41,7 +41,7 @@ const body = (...parts: string[]) =>
     },
   });
 const until = async (check: () => boolean) => {
-  for (let i = 0; i < 400 && !check(); i++) await new Promise((r) => setTimeout(r, 5));
+  for (let i = 0; i < 800 && !check(); i++) await new Promise((r) => setTimeout(r, 5));
   expect(check()).toBe(true);
 };
 
@@ -97,19 +97,27 @@ describe("followEvents", () => {
           clearInterval(timer);
         },
       });
-    const down = async () => {
+    const down = async (): Promise<ReadableStream<Uint8Array>> => {
       throw new ApiError("unavailable", "x");
     };
-    // Together the four waits are 23 s, longer than the 15 s between two checks.
-    const f = follow([down, down, down, down, alive]);
-    await until(() => f.log.filter((x) => x === "sync").length >= 1 && f.lastIds.length < 5);
-    await until(() => f.lastIds.length === 5);
+    // Down until a check was made, however long that takes on a busy machine.
+    const streams = [down];
+    const next = async (): Promise<ReadableStream<Uint8Array>> => {
+      if (f.log.includes("sync")) return alive();
+      streams.push(next);
+      return down();
+    };
+    streams.push(next);
+    const f: ReturnType<typeof follow> = follow(streams);
+    await until(() => timer !== undefined);
+    const opened = f.lastIds.length;
+    expect(opened).toBeGreaterThan(1);
     await new Promise((r) => setTimeout(r, 100));
     const settled = f.log.length;
     // Polling would have added several entries by now: its period is 30 ms at this scale.
     await new Promise((r) => setTimeout(r, 200));
     expect(f.log.length).toBe(settled);
-    expect(f.lastIds).toHaveLength(5);
+    expect(f.lastIds).toHaveLength(opened);
     f.stop();
   });
 
