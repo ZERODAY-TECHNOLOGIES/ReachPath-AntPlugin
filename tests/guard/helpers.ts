@@ -139,6 +139,7 @@ export class Window {
       host_pid: 4242,
       ended_prompt: "",
       accept_calls: ["toolu_1"],
+      answer_calls: [],
       ...state,
     });
   }

@@ -7,6 +7,7 @@ import {
   deleteGuardState,
   dropOtherSessions,
   findAcceptCall,
+  findAnswersCall,
   findGuardSession,
   guardFile,
   isSessionId,
@@ -37,6 +38,7 @@ const state = (over: Partial<GuardState> = {}): GuardState => ({
   host_pid: 10,
   ended_prompt: "",
   accept_calls: [],
+  answer_calls: [],
   ...over,
 });
 const raw = (id: string, text: string) => {
@@ -78,7 +80,7 @@ describe("read, write, delete", () => {
     expect(readGuardState(data, "s1")).toEqual({ status: "none" });
   });
   it("accepts the documented shape without the added fields", () => {
-    const { waiting: _w, host_pid: _h, ended_prompt: _e, accept_calls: _a, ...documented } = state();
+    const { waiting: _w, host_pid: _h, ended_prompt: _e, accept_calls: _a, answer_calls: _b, ...documented } = state();
     raw("s1", JSON.stringify(documented));
     expect(readGuardState(data, "s1")).toEqual({ status: "ok", state: state({ host_pid: 0 }) });
   });
@@ -231,6 +233,33 @@ describe("the accept call the server is answering", () => {
   it("is not in a file that cannot be read", () => {
     raw("current", "{");
     expect(find({ envId: "current" })).toBeNull();
+  });
+});
+
+describe("the task_answers call the server is answering", () => {
+  const now = Date.parse("2026-01-02T03:05:00.000Z");
+  const find = (toolUseId?: string, ppid = 10, taskId = TASK) => findAnswersCall(data, { taskId, toolUseId, env: {}, ppid, now });
+  it("is found by its id, in whatever process the hook ran", () => {
+    writeGuardState(data, "old", state());
+    writeGuardState(data, "current", state({ answer_calls: ["toolu_a", "toolu_b"], host_pid: 77 }));
+    expect(find("toolu_b", 999)?.sessionId).toBe("current");
+  });
+  it("is not there without a hook that let it through, whatever else is noted about the task", () => {
+    writeGuardState(data, "old", state({ accept_calls: ["toolu_a"] }));
+    expect(find("toolu_a")).toBeNull();
+    expect(find()).toBeNull();
+    writeGuardState(data, "old", state({ answer_calls: ["toolu_a"] }));
+    expect(find("toolu_a", 10, OTHER)).toBeNull();
+    expect(find("")).toBeNull();
+  });
+  it("does not count once the question is handed over", () => {
+    writeGuardState(data, "current", state({ state: "closing", answer_calls: ["toolu_a"] }));
+    expect(find("toolu_a")).toBeNull();
+  });
+  it("without an id, is a recent one of this process", () => {
+    writeGuardState(data, "current", state({ answer_calls: ["toolu_a"], updated_at: "2026-01-02T03:04:30.000Z" }));
+    expect(find()?.sessionId).toBe("current");
+    expect(find(undefined, 999)).toBeNull();
   });
 });
 

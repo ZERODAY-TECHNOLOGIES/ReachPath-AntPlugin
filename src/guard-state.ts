@@ -26,6 +26,8 @@ export interface GuardState {
   ended_prompt: string;
   /** The task_accept calls let through and not answered yet. Their results tell whether the text ever arrived. */
   accept_calls: string[];
+  /** The task_answers calls let through and not answered yet. */
+  answer_calls: string[];
 }
 
 export type GuardRead =
@@ -73,12 +75,13 @@ export function readGuardState(dataDir: string, sessionId: string): GuardRead {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return { status: "unreadable", reason: "corrupt" };
   const raw = value as Record<string, unknown>;
   if (raw["v"] !== GUARD_VERSION) return { status: "unreadable", reason: "version" };
-  const { state, task_id, read_roots, permission_mode, updated_at, waiting = false, host_pid = 0, ended_prompt = "", accept_calls = [] } = raw;
+  const { state, task_id, read_roots, permission_mode, updated_at, waiting = false, host_pid = 0, ended_prompt = "", accept_calls = [], answer_calls = [] } = raw;
   if (
     !STATES.some((name) => name === state) ||
     typeof task_id !== "string" ||
     !isTextList(read_roots) ||
     !isTextList(accept_calls) ||
+    !isTextList(answer_calls) ||
     typeof permission_mode !== "string" ||
     typeof updated_at !== "string" ||
     typeof waiting !== "boolean" ||
@@ -100,6 +103,7 @@ export function readGuardState(dataDir: string, sessionId: string): GuardRead {
       host_pid,
       ended_prompt,
       accept_calls,
+      answer_calls,
     },
   };
 }
@@ -307,32 +311,40 @@ export interface FoundSession {
 }
 
 /** A person may take a while at the permission prompt, which comes after the hook. */
-const ACCEPT_MAX_AGE_MS = 10 * 60 * 1000;
+const CALL_MAX_AGE_MS = 10 * 60 * 1000;
+
+interface CallLookup extends Lookup {
+  /** What Claude Code sends as _meta["claudecode/toolUseId"]. */
+  toolUseId?: string | undefined;
+  now?: number;
+}
 
 /**
  * Finds the state the guard wrote for the task_accept call that the server is answering, or null when the guard
  * did not see that call. Null means: report the permission mode as "unknown" and do not show a question's text.
- *
- * `toolUseId` is what Claude Code sends as _meta["claudecode/toolUseId"]. Without it, only a recent call of this
- * process that still waits for its answer counts.
  */
-export function findAcceptCall(
-  dataDir: string,
-  options: Lookup & { toolUseId?: string | undefined; now?: number },
-): FoundSession | null {
+export function findAcceptCall(dataDir: string, options: CallLookup): FoundSession | null {
+  return findCall(dataDir, "accept_calls", options);
+}
+
+/** The same for a task_answers call. Null means: do not show the answers to a question. */
+export function findAnswersCall(dataDir: string, options: CallLookup): FoundSession | null {
+  return findCall(dataDir, "answer_calls", options);
+}
+
+/** Without the id of the call, only a recent call of this process that still waits for its answer counts. */
+function findCall(dataDir: string, list: "accept_calls" | "answer_calls", options: CallLookup): FoundSession | null {
   const { toolUseId, now = Date.now() } = options;
   const calls = listGuardStates(dataDir).filter(
-    ({ state }) => state.task_id === options.taskId && state.state !== "closing" && state.accept_calls.length > 0,
+    ({ state }) => state.task_id === options.taskId && state.state !== "closing" && state[list].length > 0,
   );
-  if (toolUseId !== undefined) {
-    return calls.find(({ state }) => toolUseId !== "" && state.accept_calls.includes(toolUseId)) ?? null;
-  }
-  return ofThisProcess(calls.filter(({ state }) => now - Date.parse(state.updated_at) <= ACCEPT_MAX_AGE_MS), options);
+  if (toolUseId !== undefined) return calls.find(({ state }) => toolUseId !== "" && state[list].includes(toolUseId)) ?? null;
+  return ofThisProcess(calls.filter(({ state }) => now - Date.parse(state.updated_at) <= CALL_MAX_AGE_MS), options);
 }
 
 /**
  * Finds what the guard last wrote about a task in the window an MCP server belongs to. It may be left over from
- * before /clear, so it is no evidence that the guard saw a task_accept call: use findAcceptCall for that.
+ * before /clear, so it is no evidence that the guard saw the call the server is answering.
  */
 export function findGuardSession(dataDir: string, options: Lookup): FoundSession | null {
   return ofThisProcess(listGuardStates(dataDir).filter(({ state }) => state.task_id === options.taskId), options);

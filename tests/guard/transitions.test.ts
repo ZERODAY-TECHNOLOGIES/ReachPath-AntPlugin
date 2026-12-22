@@ -1,7 +1,7 @@
 import { existsSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readGuardState } from "../../src/guard-state.ts";
+import { findAnswersCall, readGuardState } from "../../src/guard-state.ts";
 import { OTHER, TASK, Window, tool, type Call } from "./helpers.ts";
 
 let w: Window;
@@ -298,6 +298,58 @@ describe("the same task under an older session id of this process, as after /cle
     expect(w.refusal(tool(name, { task_id: TASK }))).toBeNull();
     expect(w.stateName()).toBe("question");
     expect(w.refusal(bash)).not.toBeNull();
+  });
+});
+
+describe("answers from the person who asked", () => {
+  const answers: Call = { ...tool("task_answers", { task_id: TASK }), extra: { tool_use_id: "toolu_a" } };
+  const seen = (id = "toolu_a") =>
+    findAnswersCall(w.data, { taskId: TASK, toolUseId: id, env: { CLAUDE_CODE_SESSION_ID: "session-1" }, ppid: w.hostPid })?.state.state;
+  const clear = (hostPid = w.hostPid) => {
+    w.run("end", w.body("SessionEnd", { reason: "clear" }));
+    w.session = "session-2";
+    w.hostPid = hostPid;
+    w.start("clear");
+  };
+  it("may be shown for the call the guard let through, until it is answered", () => {
+    w.accept("question");
+    expect(seen()).toBeUndefined();
+    expect(w.refusal(answers)).toBeNull();
+    expect(seen()).toBe("question");
+    w.post(answers, { ok: true, answers: [] });
+    expect(seen()).toBeUndefined();
+    w.refusal(answers);
+    w.fail(answers, "unavailable");
+    expect(seen()).toBeUndefined();
+  });
+  it("keep every call that is on its way", () => {
+    w.accept("question");
+    w.refusal(answers);
+    w.refusal({ ...answers, extra: { tool_use_id: "toolu_b" } });
+    w.post(answers, { ok: true });
+    expect(seen("toolu_b")).toBe("question");
+  });
+  it("bring the limits back after /clear", () => {
+    w.accept("question");
+    clear();
+    w.refusal(answers);
+    expect(seen()).toBe("question");
+    expect(w.refusal(bash)).not.toBeNull();
+  });
+  it("are not shown after /clear when every hook has another parent, as with a version manager", () => {
+    w.accept("question");
+    clear(5001);
+    w.hostPid = 5002;
+    expect(w.refusal(answers)).toBeNull();
+    expect(seen()).toBeUndefined();
+    expect(w.refusal(bash)).toBeNull(); // nothing was shown, so nothing is limited
+  });
+  it("are not shown while the window accepts another task", () => {
+    w.accept("question");
+    clear();
+    expect(w.refusal(tool("task_accept", { task_id: OTHER }))).toBeNull();
+    w.refusal(answers);
+    expect(seen()).toBeUndefined();
   });
 });
 

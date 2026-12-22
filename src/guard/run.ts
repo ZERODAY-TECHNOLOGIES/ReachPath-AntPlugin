@@ -159,7 +159,21 @@ function pre(call: ToolCall, context: Context): string | null {
       // Only what the server reports about the window; the decision does not depend on it.
     }
   }
+  if (call.own === "task_answers") noteAnswersCall(call, context, "starts");
   return decide(call, read.state, context.project ?? call.cwd);
+}
+
+/** Lets the server show answers only for a call that the guard let through in a window it limits. */
+function noteAnswersCall(call: ToolCall, context: Context, event: "starts" | "ends"): void {
+  try {
+    updateGuardState(context.data, call.session_id, (read) => {
+      if (read.status !== "ok" || read.state.task_id !== call.tool_input["task_id"]) return undefined;
+      const answer_calls = read.state.answer_calls.filter((id) => id !== callId(call));
+      return { ...read.state, answer_calls: event === "starts" ? [...answer_calls, callId(call)] : answer_calls, updated_at: now() };
+    });
+  } catch {
+    // Without the note the answers to a question are not shown.
+  }
 }
 
 /** Remembers how a session began, and marks a summary with the question that is still open. */
@@ -348,6 +362,7 @@ function filesAllowed(call: ToolCall, roots: string[], project: string): boolean
 }
 
 function post(call: ToolCall, context: Context): void {
+  if (call.own === "task_answers") return noteAnswersCall(call, context, "ends");
   const result = parseToolResult(call.raw["tool_response"]);
   if (result?.["ok"] === false) return failed(call, context, result["code"]);
   if (call.own === "task_accept") accepted(call, context, result);
@@ -355,6 +370,7 @@ function post(call: ToolCall, context: Context): void {
 }
 
 function postFailure(call: ToolCall, context: Context): void {
+  if (call.own === "task_answers") return noteAnswersCall(call, context, "ends");
   failed(call, context, parseToolResult(call.raw["error"])?.["code"]);
 }
 
@@ -464,6 +480,7 @@ function newState(state: GuardStateName, id: string, roots: string[], call: Tool
     host_pid: context.hostPid,
     ended_prompt: "",
     accept_calls: [],
+    answer_calls: [],
   };
 }
 
