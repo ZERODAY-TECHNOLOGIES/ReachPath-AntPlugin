@@ -184,15 +184,17 @@ describe.each([
   ["unknown state", JSON.stringify({ v: 1, state: "free", task_id: TASK, read_roots: [], permission_mode: "default", updated_at: "" })],
 ])("a file that is %s", (_name, text) => {
   beforeEach(() => w.putRaw(text));
-  it("refuses everything except task_release", () => {
+  it("refuses everything except what /reachpath:stop needs", () => {
     const calls: Call[] = [
       ...FORBIDDEN.map((name) => ({ tool: name })),
       { tool: "ToolSearch" },
       { tool: "Read", input: { file_path: join(w.project, "docs", "a.md") } },
-      ...ours.filter((call) => call.tool !== `${PREFIX}task_release`),
+      ...ours.filter((call) => ![`${PREFIX}task_release`, `${PREFIX}tasks_list`].includes(call.tool)),
+      { ...tool("tasks_list"), extra: { mcp_server: { name: "reachpath", source: "user" } } },
       tool("task_accept", { task_id: TASK }),
     ];
     for (const call of calls) expect(w.refusal(call), call.tool).toMatch(/cannot be read/);
+    expect(w.refusal(tool("tasks_list"))).toBeNull();
     expect(w.refusal(tool("task_release", { task_id: TASK }))).toBeNull();
   });
   it("recovers through task_release at the end of the turn", () => {

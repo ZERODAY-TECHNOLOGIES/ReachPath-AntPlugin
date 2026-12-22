@@ -98,6 +98,24 @@ describe("the newest session of the process decides", () => {
     w.run("end", w.body("SessionEnd", { reason: "clear" }));
     expect(existsSync(note("session-1"))).toBe(false);
   });
+  it("after /clear, also when an event of the old one comes late", () => {
+    w.run("end", w.body("SessionEnd", { reason: "clear" }));
+    later();
+    w.session = "session-2";
+    w.start("clear");
+    later();
+    prompt({ permission_mode: "plan" });
+    later();
+    w.session = "session-1";
+    w.stop({ permission_mode: "default" });
+    w.refusal(bash({ permission_mode: "default" }));
+    expect(mode()).toBe("plan");
+    expect(existsSync(note("session-1"))).toBe(false);
+    later();
+    w.start("resume"); // but going back to it counts
+    prompt({ permission_mode: "acceptEdits" });
+    expect(mode()).toBe("acceptEdits");
+  });
   it("after going back to an older conversation", () => {
     later();
     w.session = "session-2";
@@ -177,9 +195,10 @@ it("is cleaned up with the session, or after 7 days", () => {
   prompt();
   w.run("end", w.body("SessionEnd", { reason: "other" }));
   expect(existsSync(note())).toBe(false);
-  prompt();
   const old = new Date(Date.now() - 8 * 86_400_000);
-  utimesSync(note(), old, old);
+  w.start("resume");
+  prompt();
+  for (const name of readdirSync(join(w.data, "guard"))) utimesSync(join(w.data, "guard", name), old, old);
   cleanupGuardStates(w.data);
   expect(readdirSync(join(w.data, "guard"))).toEqual([]);
 });

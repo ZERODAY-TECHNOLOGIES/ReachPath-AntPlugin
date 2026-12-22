@@ -17,13 +17,13 @@ export const compactNote = (taskId: string) =>
   `ReachPath question ${taskId} is still open in this conversation. Its limits still apply. Answer with task_finish.`;
 const COMPACT_NOTE = /^ReachPath question ([A-Za-z0-9_-]{1,64}) is still open in this conversation\./;
 
-/** The conversation, or null when there is nothing to read. */
-export function readTranscript(path: unknown): Buffer | null {
-  if (typeof path !== "string" || path === "") return null;
+/** The conversation; "missing" when Claude Code has written none, "unreadable" when it is there and cannot be read. */
+export function readTranscript(path: unknown): Buffer | "missing" | "unreadable" {
+  if (typeof path !== "string" || path === "") return "unreadable";
   try {
     return readFileSync(path);
-  } catch {
-    return null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable";
   }
 }
 
@@ -40,9 +40,10 @@ export function callResult(transcript: Buffer, toolUseId: string, from = 0): Cal
 
 /**
  * Finds a question whose text the model may still have in front of it, handed over by nobody.
- * `elsewhere` are the questions open in other sessions, which tell what a summary may have left out.
+ * `elsewhere` are the questions open in other sessions, which tell what a summary may have left out. Only a `copy`
+ * of a conversation can hold one that its summary does not name: the conversation itself has a state of its own.
  */
-export function findOpenQuestion(transcript: Buffer, elsewhere: readonly string[]): OpenQuestion | null {
+export function findOpenQuestion(transcript: Buffer, elsewhere: readonly string[], copy: boolean): OpenQuestion | null {
   const open = new Map<string, OpenQuestion>();
   const known = new Set<string>();
   let accepted = false;
@@ -57,7 +58,7 @@ export function findOpenQuestion(transcript: Buffer, elsewhere: readonly string[
       // What the summary replaced is missing here only in a forked conversation; otherwise the calls above tell more.
       const text = JSON.stringify(entry["message"] ?? "");
       const named = elsewhere.find((id) => text.includes(id) && !known.has(id));
-      const unnamed = accepted || !/reachpath/i.test(text) ? undefined : elsewhere.find((id) => !known.has(id));
+      const unnamed = !copy || accepted || !/reachpath/i.test(text) ? undefined : elsewhere.find((id) => !known.has(id));
       const carried = named ?? unnamed;
       if (carried !== undefined) add(carried, null);
       continue;

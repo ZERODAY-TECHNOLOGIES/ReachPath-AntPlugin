@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { OTHER, TASK, Window, tool, type Call } from "./helpers.ts";
@@ -213,6 +213,20 @@ describe("a forked conversation", () => {
       fork();
       expect(w.refusal(at("f1"))).toBeNull();
     });
+    it("is not limited in a resumed window, which would have a state of its own", () => {
+      summary("They edited the README of ReachPath.");
+      copyFileSync(w.transcript("session-1"), w.transcript("dev"));
+      session("dev");
+      w.start("resume");
+      w.prompt("f1");
+      expect(w.refusal(at("f1"))).toBeNull();
+    });
+    it("is limited after a resume when it began as a fork that never made a call", () => {
+      summary("A ReachPath question asks to run a build.");
+      fork();
+      w.start("resume");
+      expect(w.refusal(at("f1"))).not.toBeNull();
+    });
     it("is free when the lost part never touched a task", () => {
       summary("They fixed a bug.");
       fork();
@@ -228,19 +242,89 @@ describe("a forked conversation", () => {
 
 describe("a history that cannot be read yet", () => {
   const bash = at("f1");
-  it.each(["fork", "resume"])("refuses everything but task_release after a %s, until it can", (source) => {
+  const refused = /cannot read this conversation/;
+  const list = at("f1", tool("tasks_list"));
+  /** Another window has a question open. */
+  const openQuestion = () => {
+    const mine = w.session;
+    session("asked");
+    w.start("startup");
+    w.accept("question");
+    session(mine);
+  };
+
+  it.each(["fork", "resume"])("refuses everything but the way out after a %s while a question is open elsewhere", (source) => {
+    openQuestion();
     session("later");
     w.start(source);
-    expect(w.refusal(bash)).toMatch(/cannot read this conversation yet/);
-    expect(w.refusal(at("f1", accept))).toMatch(/cannot read this conversation yet/);
-    expect(w.refusal(at("f1", { tool: "Read", input: { file_path: w.project } }))).toMatch(/cannot read this conversation yet/);
+    expect(w.refusal(bash)).toMatch(refused);
+    expect(w.refusal(at("f1", accept))).toMatch(refused);
+    expect(w.refusal(at("f1", { tool: "Read", input: { file_path: w.project } }))).toMatch(refused);
+    for (const name of ["task_finish", "crm_search", "project_search"]) expect(w.refusal(at("f1", tool(name)))).toMatch(refused);
+    expect(w.refusal({ ...at("f1", { tool: list.tool }), extra: { prompt_id: "f1", mcp_server: { name: "x", source: "user" } } })).toMatch(refused);
+    expect(w.refusal(list)).toBeNull();
+    expect(w.refusal(at("f1", { tool: "ToolSearch", input: { query: "x" } }))).toMatch(refused);
     expect(w.refusal(at("f1", tool("task_release", { task_id: TASK })))).toBeNull();
     w.prompt("f0");
-    expect(w.refusal(bash)).toMatch(/cannot read this conversation yet/); // the current prompt is not written yet
+    expect(w.refusal(bash)).toMatch(refused); // the current prompt is not written yet
     w.prompt("f1");
     expect(w.refusal(bash)).toBeNull();
   });
+  it("refuses a fork that began while a question was open, even if it ended since", () => {
+    openQuestion();
+    session("later");
+    w.start("fork");
+    session("asked");
+    w.post(finish, { ok: true });
+    w.nextPrompt();
+    expect(w.refusal({ tool: "Bash" })).toBeNull();
+    session("later");
+    expect(w.refusal(bash)).toMatch(refused);
+  });
+
+  // claude -p --resume <id> --no-session-persistence: the file is there, but nothing is added to it.
+  describe("of a conversation that is not saved", () => {
+    it("lets a resumed one go on when no question is open, here or elsewhere", () => {
+      w.prompt("p0");
+      w.start("resume");
+      expect(w.refusal(bash)).toBeNull();
+      w.historyWaitMs = 60_000; // checked once: a second wait would run into the test's time limit
+      expect(w.refusal(bash)).toBeNull();
+      openQuestion();
+      expect(w.refusal(at("f2"))).toBeNull();
+    });
+    it("lets a fork go on, whose file never appears", () => {
+      session("later");
+      w.start("fork");
+      expect(w.refusal(bash)).toBeNull();
+    });
+    it("still limits it when the file holds an open question", () => {
+      w.record(accept, "ok");
+      w.start("resume");
+      expect(w.refusal(bash)).toMatch(/question in progress/);
+    });
+    it("still refuses a file that is there and cannot be read, or one that vanished", () => {
+      mkdirSync(w.transcript());
+      w.start("fork");
+      expect(w.refusal(bash)).toMatch(refused);
+      session("later");
+      w.start("resume");
+      expect(w.refusal(bash)).toMatch(refused);
+    });
+    it("waits once for each prompt, not for each call", () => {
+      openQuestion();
+      session("later");
+      w.start("fork");
+      w.historyWaitMs = 400;
+      w.refusal(bash);
+      const before = performance.now();
+      for (let i = 0; i < 4; i += 1) w.refusal(bash);
+      expect(performance.now() - before).toBeLessThan(350);
+    });
+  });
+
   it("lets go after task_release and the end of the turn, even if it can never be read", () => {
+    openQuestion();
     session("later");
     w.start("fork");
     const release = tool("task_release", { task_id: TASK });
@@ -252,6 +336,7 @@ describe("a history that cannot be read yet", () => {
     expect(w.refusal(at("f2"))).toBeNull();
   });
   it("is not taken as read from a subagent's own file", () => {
+    openQuestion();
     session("later");
     w.start("fork");
     const own = join(w.base, "agent-1.jsonl");
@@ -263,7 +348,7 @@ describe("a history that cannot be read yet", () => {
   it("refuses when SessionStart said nothing and a question is open in another window", () => {
     w.accept("question");
     session("later");
-    expect(w.refusal(bash)).toMatch(/cannot read this conversation yet/);
+    expect(w.refusal(bash)).toMatch(/cannot read this conversation/);
     w.prompt("f1");
     expect(w.refusal(bash)).toBeNull();
   });

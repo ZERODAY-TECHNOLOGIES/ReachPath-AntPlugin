@@ -28,6 +28,8 @@ export class Window {
   session = "session-1";
   hostPid = 4242;
   prompt_id: string | undefined = "p1";
+  /** Much shorter than in the real program. */
+  historyWaitMs = 30;
 
   constructor() {
     for (const dir of ["docs/deep", "src", ".git", "mixed"]) mkdirSync(join(this.project, dir), { recursive: true });
@@ -77,7 +79,7 @@ export class Window {
     };
   }
   run(command: string, body: string): GuardOutcome {
-    return runGuard(command, body, this.env, this.hostPid);
+    return runGuard(command, body, this.env, this.hostPid, this.historyWaitMs);
   }
   pre(call: Call): GuardOutcome {
     return this.run("pre", this.body("PreToolUse", this.toolFields(call)));

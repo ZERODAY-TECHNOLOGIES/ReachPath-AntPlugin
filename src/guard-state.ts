@@ -1,7 +1,7 @@
 // The guard's state file: one per Claude Code session, shared by the hook processes and the MCP server.
 // Whoever cannot read it must assume the strictest limits.
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const GUARD_VERSION = 1;
@@ -177,6 +177,12 @@ export interface GuardHistory {
   start: string;
   /** True when the conversation holds no open question that the state file does not show. */
   checked: boolean;
+  /** When the session began, a question was open on this computer, so this conversation may be a copy that holds it. */
+  risky: boolean;
+  /** The last prompt for which a call already waited for the conversation to reach the disk. */
+  waited: string;
+  /** The session is over: what still comes from it says nothing about the window. */
+  ended: boolean;
 }
 
 export function readHistory(dataDir: string, sessionId: string): GuardHistory {
@@ -186,13 +192,16 @@ export function readHistory(dataDir: string, sessionId: string): GuardHistory {
       tasks: isTextList(raw?.tasks) ? raw.tasks : [],
       start: typeof raw?.start === "string" ? raw.start : "",
       checked: raw?.checked === true,
+      risky: raw?.risky === true,
+      waited: typeof raw?.waited === "string" ? raw.waited : "",
+      ended: raw?.ended === true,
     };
   } catch {
-    return { tasks: [], start: "", checked: false };
+    return { tasks: [], start: "", checked: false, risky: false, waited: "", ended: false };
   }
 }
 
-/** Call it inside updateGuardState, whose lock also covers this file. */
+/** Call it inside updateGuardState, whose lock also covers this file, except when the session is over. */
 export function updateHistory(dataDir: string, sessionId: string, change: Partial<GuardHistory>): void {
   writeWhole(dataDir, historyFile(dataDir, sessionId), { ...readHistory(dataDir, sessionId), ...change });
 }
@@ -223,7 +232,7 @@ function readModeNote(path: string): ModeNote | null {
   }
 }
 
-/** Writes only what changed, unless the session `begins`, which makes it the newest of its process. */
+/** Writes nothing for a session that is over, and otherwise only what changed, unless the session `begins`, which makes it the newest of its process. */
 export function writePermissionMode(
   dataDir: string,
   sessionId: string,
@@ -232,12 +241,22 @@ export function writePermissionMode(
   const path = modeFile(dataDir, sessionId);
   const before = now.begins ? null : readModeNote(path);
   if (before?.permission_mode === now.permissionMode && before.host_pid === now.hostPid) return;
+  if (readHistory(dataDir, sessionId).ended) return;
   const note: ModeNote = { permission_mode: now.permissionMode, host_pid: now.hostPid, updated_at: new Date().toISOString() };
   writeWhole(dataDir, path, note);
+  // The session may have ended in between.
+  if (readHistory(dataDir, sessionId).ended) rmSync(path, { force: true });
 }
 
-export function deletePermissionMode(dataDir: string, sessionId: string): void {
-  rmSync(modeFile(dataDir, sessionId), { force: true });
+/** Forgets the mode of a session that is over, and lets no event that comes late bring it back. */
+export function endPermissionMode(dataDir: string, sessionId: string): void {
+  const path = modeFile(dataDir, sessionId);
+  if (!existsSync(path)) return;
+  try {
+    updateHistory(dataDir, sessionId, { ended: true });
+  } finally {
+    rmSync(path, { force: true });
+  }
 }
 
 /**
@@ -417,7 +436,7 @@ function retryWhileHeld(action: () => void): void {
   }
 }
 
-function sleep(ms: number): void {
+export function sleep(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 

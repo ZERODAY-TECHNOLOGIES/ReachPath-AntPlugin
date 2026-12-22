@@ -64,6 +64,15 @@ describe("as a process", () => {
     expect(await hook("pre", "")).toMatchObject({ code: 2, stdout: "" });
     expect(await hook("pre", w.body("PreToolUse", { tool_name: "Bash", tool_input: {} }), { CLAUDE_PLUGIN_DATA: "" })).toMatchObject({ code: 2 });
   });
+  it("waits a moment for a conversation that is still on its way to the disk", async () => {
+    w.put({ state: "question" }); // open in another window
+    w.session = "fork";
+    await hook("start", w.body("SessionStart", { source: "fork" }));
+    const answer = pre("Bash");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    w.prompt("p1");
+    expect(await answer).toEqual({ code: 0, stdout: "", stderr: "" });
+  });
   it("takes large input", async () => {
     w.put({ state: "question" });
     expect((await pre("Write", { content: "é".repeat(4_000_000) })).stdout).toContain("deny");
