@@ -37,8 +37,8 @@ function readGuardState(dataDir, sessionId) {
   if (typeof value != "object" || value === null || Array.isArray(value)) return { status: "unreadable", reason: "corrupt" };
   let raw = value;
   if (raw.v !== GUARD_VERSION) return { status: "unreadable", reason: "version" };
-  let { state, task_id, read_roots, permission_mode, updated_at, waiting = !1, host_pid = 0, ended_prompt = "", accept_calls = [], answer_calls = [] } = raw;
-  return !STATES.some((name) => name === state) || typeof task_id != "string" || !isTextList(read_roots) || !isTextList(accept_calls) || !isTextList(answer_calls) || typeof permission_mode != "string" || typeof updated_at != "string" || typeof waiting != "boolean" || typeof host_pid != "number" || typeof ended_prompt != "string" ? { status: "unreadable", reason: "corrupt" } : {
+  let { state, task_id, read_roots, permission_mode, updated_at, waiting = !1, host_pid = 0, ended_prompt = "", host_left = !1, others: others2 = {}, accept_calls = [], answer_calls = [] } = raw;
+  return !STATES.some((name) => name === state) || typeof task_id != "string" || !isTextList(read_roots) || !isTextList(accept_calls) || !isTextList(answer_calls) || typeof permission_mode != "string" || typeof updated_at != "string" || typeof waiting != "boolean" || typeof host_pid != "number" || typeof ended_prompt != "string" || typeof host_left != "boolean" || !isTextMap(others2) ? { status: "unreadable", reason: "corrupt" } : {
     status: "ok",
     state: {
       v: GUARD_VERSION,
@@ -50,6 +50,8 @@ function readGuardState(dataDir, sessionId) {
       waiting,
       host_pid,
       ended_prompt,
+      host_left,
+      others: others2,
       accept_calls,
       answer_calls
     }
@@ -159,12 +161,18 @@ function dropOtherSessions(dataDir, options) {
     sessionId === keepSession || !matches(state) || updateGuardState(dataDir, sessionId, (read) => {
       if (!(read.status !== "ok" || !matches(read.state))) {
         if (read.state.state === "question" || read.state.state === "accepting") {
-          let { left } = readHistory(dataDir, sessionId);
-          updateHistory(dataDir, sessionId, { left: [...left.filter((id) => id !== taskId), taskId] });
+          let { tasks, left } = readHistory(dataDir, sessionId);
+          updateHistory(dataDir, sessionId, {
+            tasks: tasks.filter((id) => id !== taskId),
+            left: [...left.filter((id) => id !== taskId), taskId]
+          });
         }
         return null;
       }
     });
+}
+function isTextMap(value) {
+  return typeof value == "object" && value !== null && !Array.isArray(value) && Object.values(value).every((item) => typeof item == "string");
 }
 function isTextList(value) {
   return Array.isArray(value) && value.every((item) => typeof item == "string");
@@ -524,8 +532,8 @@ function mayHoldSecrets(directory, maxEntries = MAX_ENTRIES) {
 }
 
 // src/guard/run.ts
-var HISTORY_WAIT_MS = 1500, FAILED = "ReachPath's safety check failed. Run /plugin and disable ReachPath to continue without it.", QUESTION = "ReachPath question in progress: only reading in the shared folders is allowed. Answer with task_finish, or use /reachpath:stop.", SEARCH = "ReachPath question in progress: this folder is too large to check or holds files that may not be searched. Search a subfolder, or use Glob and Read.", CLOSING = "This ReachPath question was handed over. Its limits end with this turn: stop here.", UNREADABLE = "ReachPath's guard state cannot be read, so it cannot tell what is allowed. Use /reachpath:stop, or start a new session.", unchecked = (source) => "ReachPath cannot read this conversation, so it cannot tell whether a question is open in it. Use /reachpath:stop, or start a new session." + // A copy keeps the text, so this helps only the next ones.
-(source === void 0 ? "" : ` Another conversation still holds a question. To keep this from coming back, the user can open that one in a terminal with claude --resume ${source} and type /reachpath:stop there.`), accepting = (id) => `ReachPath task ${id} is being accepted: only ReachPath tools are allowed. Accept it again, or use /reachpath:stop to leave.`, busy = (id) => `This window already has ReachPath task ${id}. Finish or release it first.`, TASK_ID = /^[A-Za-z0-9_-]{1,64}$/, NO_ID = "?";
+var HISTORY_WAIT_MS = 1500, FAILED = "ReachPath's safety check failed. Run /plugin and disable ReachPath to continue without it.", QUESTION = "ReachPath question in progress: only reading in the shared folders is allowed. Answer with task_finish, or use /reachpath:stop.", SEARCH = "ReachPath question in progress: this folder is too large to check or holds files that may not be searched. Search a subfolder, or use Glob and Read.", CLOSING = "This ReachPath question was handed over. Its limits end with this turn: stop here.", UNREADABLE = "ReachPath's guard state cannot be read, so it cannot tell what is allowed. Use /reachpath:stop, or start a new session.", ELSEWHERE = "This conversation is also open in another window, which still has the last ReachPath question in front of it. Close that window first, or start a new session.", unchecked = (source) => "ReachPath cannot read this conversation, so it cannot tell whether a question is open in it. Use /reachpath:stop, or start a new session." + // A copy keeps the text, so this helps only the next ones. A second window on that conversation is the last resort.
+(source === void 0 ? "" : ` Another conversation still holds a question. To keep this from coming back, the user can answer it or type /reachpath:stop in the window where it is open. If no window has it open, claude --resume ${source} in a terminal opens it.`), accepting = (id) => `ReachPath task ${id} is being accepted: only ReachPath tools are allowed. Accept it again, or use /reachpath:stop to leave.`, busy = (id) => `This window already has ReachPath task ${id}. Finish or release it first.`, TASK_ID = /^[A-Za-z0-9_-]{1,64}$/, UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i, NO_ID = "?", DONE = "*";
 function runGuard(command, input2, env, hostPid, historyWaitMs = HISTORY_WAIT_MS) {
   try {
     let context = { data: env.CLAUDE_PLUGIN_DATA ?? "", project: env.CLAUDE_PROJECT_DIR || void 0, hostPid, historyWaitMs };
@@ -585,27 +593,30 @@ function pre(call, context) {
   let read = readGuardState(context.data, call.session_id);
   if (read.status === "none") return null;
   if (read.status === "unreadable") return leadsOut(call) ? null : UNREADABLE;
-  if (turnIsOver(call, read.state))
+  let state = seenBy(context.hostPid, read.state);
+  if (turnIsOver(call, state))
     return isSubagent(call.raw) || updateGuardState(context.data, call.session_id, (again) => {
-      if (!(again.status !== "ok" || !turnIsOver(call, again.state)))
-        return updateHistory(context.data, call.session_id, { checked: !0 }), null;
+      if (again.status !== "ok") return;
+      let mine = seenBy(context.hostPid, again.state);
+      if (turnIsOver(call, mine))
+        return updateHistory(context.data, call.session_id, { checked: !0 }), withoutLimits(mine);
     }), null;
-  read.state.ended_prompt === NO_ID && call.prompt_id !== "" && !isSubagent(call.raw) && updateGuardState(
-    context.data,
-    call.session_id,
-    (again) => again.status === "ok" && again.state.ended_prompt === NO_ID ? { ...again.state, ended_prompt: call.prompt_id } : void 0
-  );
-  let permission_mode = isSubagent(call.raw) ? read.state.permission_mode : call.permission_mode;
-  if (read.state.waiting || read.state.host_pid !== context.hostPid || read.state.permission_mode !== permission_mode)
+  state.ended_prompt === NO_ID && call.prompt_id !== "" && !isSubagent(call.raw) && updateGuardState(context.data, call.session_id, (again) => {
+    if (again.status !== "ok") return;
+    let mine = seenBy(context.hostPid, again.state);
+    return mine.ended_prompt === NO_ID ? { ...mine, ended_prompt: call.prompt_id } : void 0;
+  });
+  let permission_mode = isSubagent(call.raw) ? state.permission_mode : call.permission_mode;
+  if (state.waiting || state !== read.state || state.permission_mode !== permission_mode)
     try {
       updateGuardState(
         context.data,
         call.session_id,
-        (again) => again.status === "ok" ? { ...again.state, waiting: !1, host_pid: context.hostPid, permission_mode, updated_at: now() } : void 0
+        (again) => again.status === "ok" ? { ...seenBy(context.hostPid, again.state), waiting: !1, permission_mode, updated_at: now() } : void 0
       );
     } catch {
     }
-  return call.own === "task_answers" && noteAnswersCall(call, context, "starts"), decide(call, read.state, context.project ?? call.cwd);
+  return call.own === "task_answers" && noteAnswersCall(call, context, "starts"), decide(call, state, context.project ?? call.cwd);
 }
 function noteAnswersCall(call, context, event) {
   try {
@@ -625,15 +636,15 @@ function start(hook, context) {
       hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: compactNote(read.state.task_id) }
     });
   }
-  return updateGuardState(context.data, session_id, () => {
+  return updateGuardState(context.data, session_id, (read) => {
     let isNew = source === "startup" || source === "clear", before = readHistory(context.data, session_id), isStillFork = source === "resume" && before.start === "fork" && !before.checked;
-    updateHistory(context.data, session_id, {
+    return updateHistory(context.data, session_id, {
       start: isStillFork ? "fork" : typeof source == "string" ? source : "",
       checked: isNew,
       risky: !isNew && (isStillFork && before.risky || questionHolders(session_id, context).length > 0),
       waited: "",
       ended: !1
-    });
+    }), read.status === "ok" ? openedBy(context.hostPid, read.state) : void 0;
   }), rememberMode(hook, context, !0), "";
 }
 function leadsOut(call) {
@@ -643,7 +654,7 @@ function checkHistory(call, context) {
   if (readGuardState(context.data, call.session_id).status !== "none") return null;
   let history = readHistory(context.data, call.session_id);
   if (history.checked) return null;
-  let elsewhere = openElsewhere(call.session_id, context), sources = questionHolders(call.session_id, context), isRisky = history.risky || sources.length > 0, path = call.raw.transcript_path, isOwnFile = !isSubagent(call.raw) || basename(String(path)) === `${call.session_id}.jsonl`, deadline = Date.now() + (history.waited === call.prompt_id && call.prompt_id !== "" ? 0 : context.historyWaitMs), transcript = readTranscript(path);
+  let elsewhere = openElsewhere(call.session_id, context), sources = questionHolders(call.session_id, context), isRisky = history.risky || sources.length > 0, path = call.raw.transcript_path, source = sources.find((sessionId) => UUID.test(sessionId)), isOwnFile = !isSubagent(call.raw) || basename(String(path)) === `${call.session_id}.jsonl`, deadline = Date.now() + (history.waited === call.prompt_id && call.prompt_id !== "" ? 0 : context.historyWaitMs), transcript = readTranscript(path);
   for (; ; ) {
     let found = typeof transcript == "string" ? null : findOpenQuestion(transcript, elsewhere.map(({ state }) => state.task_id), history.start !== "resume");
     if (found && !history.tasks.includes(found.taskId)) {
@@ -655,18 +666,18 @@ function checkHistory(call, context) {
       ), null;
     }
     if (typeof transcript != "string" && transcript.length > 0 && (call.prompt_id === "" || holdsPrompt(transcript, call.prompt_id)) && isOwnFile)
-      return noteHistory(call, context, { checked: !0 }), null;
+      return noteHistory(call, context, { checked: !0, ...found === null ? { left: [] } : {} }), null;
     if (history.start === "" && !isRisky || leadsOut(call)) return null;
     let before = size(transcript);
     do {
-      if (Date.now() >= deadline) return notWhole(call, context, transcript, { isRisky, source: sources[0], isOwnFile });
+      if (Date.now() >= deadline) return notWhole(call, context, transcript, { isRisky, source, isOwnFile, holdsNone: found === null });
       sleep(20), transcript = readTranscript(path);
     } while (size(transcript) === before);
   }
 }
-function notWhole(call, context, transcript, { isRisky, source, isOwnFile }) {
-  let { start: start2 } = readHistory(context.data, call.session_id);
-  return (typeof transcript != "string" ? isRisky && start2 !== "resume" : isRisky || transcript !== "missing" || start2 !== "fork") ? (noteHistory(call, context, { waited: call.prompt_id }), unchecked(source)) : (noteHistory(call, context, isOwnFile ? { checked: !0 } : { waited: call.prompt_id }), null);
+function notWhole(call, context, transcript, { isRisky, source, isOwnFile, holdsNone }) {
+  let { start: start2 } = readHistory(context.data, call.session_id), isSearched = typeof transcript != "string" && isOwnFile;
+  return (isSearched ? isRisky && start2 !== "resume" : isRisky || transcript !== "missing" || start2 !== "fork") ? (noteHistory(call, context, { waited: call.prompt_id }), unchecked(source)) : (noteHistory(call, context, isOwnFile ? { checked: !0, ...isSearched && start2 === "resume" && holdsNone ? { left: [] } : {} } : { waited: call.prompt_id }), null);
 }
 function noteHistory(call, context, change) {
   try {
@@ -709,7 +720,7 @@ function settleAccept(call, context) {
     if (read.status !== "ok" || read.state.state !== "accepting") return;
     let results = read.state.accept_calls.map((id) => ({ id, result: callResult(transcript, id) })), waiting = results.filter(({ result }) => result.status === "pending").map(({ id }) => id);
     for (let { result } of results)
-      if (result.status === "ok") return acceptedState(read.state.task_id, result.answer, call, context, waiting);
+      if (result.status === "ok") return acceptedState(read.state.task_id, result.answer, call, context, waiting, read);
     return results.length > 0 && waiting.length === 0 ? null : void 0;
   });
 }
@@ -722,18 +733,15 @@ function preAccept(call, context) {
       refusal = UNREADABLE;
       return;
     }
-    if (read.status === "none" || turnIsOver(call, read.state))
-      return { ...newState("accepting", id, [], call, context), accept_calls: [callId(call)] };
-    if (read.state.state === "closing") refusal = CLOSING;
-    else if (read.state.task_id !== id) refusal = read.state.state === "accepting" ? accepting(read.state.task_id) : busy(read.state.task_id);
-    else
-      return {
-        ...read.state,
-        permission_mode: call.permission_mode,
-        host_pid: context.hostPid,
-        updated_at: now(),
-        accept_calls: [...others(read.state, call), callId(call)]
-      };
+    let fresh = () => ({ ...newState("accepting", id, [], call, context), accept_calls: [callId(call)] });
+    if (read.status === "none") return fresh();
+    let state = seenBy(context.hostPid, read.state);
+    if (turnIsOver(call, state)) {
+      if (withoutLimits(state) === null) return fresh();
+      refusal = ELSEWHERE;
+    } else if (state.state === "closing") refusal = CLOSING;
+    else if (state.task_id !== id) refusal = state.state === "accepting" ? accepting(state.task_id) : busy(state.task_id);
+    else return { ...state, permission_mode: call.permission_mode, updated_at: now(), accept_calls: [...others(state, call), callId(call)] };
   }), refusal;
 }
 function callId(call) {
@@ -794,12 +802,12 @@ function accepted(call, context, result) {
   updateGuardState(context.data, call.session_id, (read) => {
     if (read.status === "unreadable") return;
     let waiting = read.status === "ok" && read.state.task_id === id ? others(read.state, call) : [];
-    return result?.kind === "task" ? read.status === "none" || read.state.task_id === id && (read.state.state === "accepting" || read.state.state === "task") ? acceptedState(id, result, call, context, waiting) : void 0 : acceptedState(id, result, call, context, waiting);
+    return result?.kind === "task" ? read.status === "none" || read.state.task_id === id && (read.state.state === "accepting" || read.state.state === "task") ? acceptedState(id, result, call, context, waiting, read) : void 0 : acceptedState(id, result, call, context, waiting, read);
   });
 }
-function acceptedState(id, result, call, context, waiting) {
-  let isTask = result?.kind === "task", roots = isTask ? [] : readRoots(result?.read_roots, context.project ?? call.cwd);
-  return { ...newState(isTask ? "task" : "question", id, roots, call, context), accept_calls: waiting };
+function acceptedState(id, result, call, context, waiting, before) {
+  let isTask = result?.kind === "task", roots = isTask ? [] : readRoots(result?.read_roots, context.project ?? call.cwd), others2 = before.status === "ok" ? seenBy(context.hostPid, before.state).others : {};
+  return { ...newState(isTask ? "task" : "question", id, roots, call, context), accept_calls: waiting, others: others2 };
 }
 function failed(call, context, code) {
   call.own === "task_accept" ? updateGuardState(context.data, call.session_id, (read) => {
@@ -811,35 +819,66 @@ function failed(call, context, code) {
 function handedOver(call, context) {
   let id = String(call.tool_input.task_id), close = () => newState("closing", id, [], call, context);
   updateGuardState(context.data, call.session_id, (read) => {
-    if (read.status === "none") return call.own === "task_release" && mayCarryQuestion(call, context) ? close() : void 0;
+    let { tasks, left } = readHistory(context.data, call.session_id), stays = read.status === "ok" ? left.filter((other) => other !== id) : call.own === "task_release" ? [] : left;
+    if (stays.length < left.length && updateHistory(context.data, call.session_id, { left: stays }), read.status === "none") return call.own === "task_release" && mayCarryQuestion(call, context) ? close() : void 0;
     if (read.status === "unreadable") return call.own === "task_release" ? close() : void 0;
-    if (read.state.task_id !== id) return;
-    if (read.state.state === "task") return null;
-    let { tasks, left } = readHistory(context.data, call.session_id);
-    return updateHistory(context.data, call.session_id, {
-      tasks: tasks.includes(id) ? tasks : [...tasks, id],
-      left: left.filter((other) => other !== id)
-    }), { ...read.state, state: "closing", waiting: !1, updated_at: now() };
+    if (read.state.task_id === id)
+      return read.state.state === "task" ? null : (tasks.includes(id) || updateHistory(context.data, call.session_id, { tasks: [...tasks, id] }), { ...seenBy(context.hostPid, read.state), state: "closing", waiting: !1, updated_at: now() });
   }), dropOtherSessions(context.data, { taskId: id, keepSession: call.session_id, hostPid: context.hostPid });
 }
 function end(sessionId, context) {
   endPermissionMode(context.data, sessionId);
   let read = readGuardState(context.data, sessionId);
-  read.status === "ok" && (read.state.state === "task" || read.state.ended_prompt !== "") && deleteGuardState(context.data, sessionId);
+  if (read.status === "ok") {
+    if (read.state.state === "task") return deleteGuardState(context.data, sessionId);
+    updateGuardState(context.data, sessionId, (again) => again.status === "ok" ? closedBy(context.hostPid, again.state) : void 0, { waitMs: 500 });
+  }
 }
 function stop({ session_id, raw }, context) {
   isSubagent(raw) || readGuardState(context.data, session_id).status === "ok" && updateGuardState(context.data, session_id, (read) => {
     if (read.status === "ok") {
       if (read.state.state === "closing") {
-        let ended_prompt = promptId(raw) || NO_ID;
-        return ended_prompt === NO_ID && read.state.ended_prompt === NO_ID && raw.stop_hook_active === !1 ? null : { ...read.state, ended_prompt, waiting: !1, updated_at: now() };
+        let ended_prompt = promptId(raw) || NO_ID, mine = seenBy(context.hostPid, read.state);
+        return ended_prompt === NO_ID && mine.ended_prompt === NO_ID && raw.stop_hook_active === !1 ? withoutLimits(mine) : { ...mine, ended_prompt, waiting: !1, updated_at: now() };
       }
       return read.state.waiting ? { ...read.state, waiting: !1, updated_at: now() } : void 0;
     }
   });
 }
+function seenBy(pid, state) {
+  if (state.host_pid === pid) return state.host_left ? { ...state, host_left: !1 } : state;
+  if (!(pid in state.others) && ![state.host_pid, ...Object.keys(state.others).map(Number)].some(isRunning)) return { ...state, host_pid: pid, host_left: !1, others: {} };
+  let { [pid]: ended_prompt = "", ...others2 } = state.others;
+  return !state.host_left && state.host_pid > 0 && (others2[state.host_pid] = state.ended_prompt), { ...state, host_pid: pid, host_left: !1, ended_prompt, others: others2 };
+}
+function withoutLimits(state) {
+  let others2 = Object.fromEntries(Object.entries(state.others).filter(([pid, ended]) => ended !== DONE && isRunning(Number(pid))));
+  return Object.keys(others2).length === 0 ? null : { ...state, ended_prompt: DONE, others: others2, updated_at: now() };
+}
+function openedBy(pid, state) {
+  if (!(state.state !== "accepting" && state.state !== "question"))
+    return pid === state.host_pid ? state.host_left ? { ...state, host_left: !1 } : void 0 : { ...state, others: { ...state.others, [pid]: "" } };
+}
+function closedBy(pid, state) {
+  if (pid !== state.host_pid && !(pid in state.others)) return;
+  if (state.state === "closing") {
+    let mine = seenBy(pid, state), next = mine.ended_prompt === "" ? mine : withoutLimits(mine);
+    return next && { ...next, host_left: !0 };
+  }
+  if (pid === state.host_pid) return { ...state, host_left: !0 };
+  let { [pid]: _closed, ...others2 } = state.others;
+  return { ...state, others: others2 };
+}
+function isRunning(pid) {
+  if (pid <= 0) return !1;
+  try {
+    return process.kill(pid, 0), !0;
+  } catch (error) {
+    return error.code !== "ESRCH";
+  }
+}
 function turnIsOver(call, state) {
-  return state.state === "closing" && !["", NO_ID].includes(state.ended_prompt) && call.prompt_id !== "" && call.prompt_id !== state.ended_prompt;
+  return state.state === "closing" && state.ended_prompt === DONE ? !0 : state.state === "closing" && !["", NO_ID].includes(state.ended_prompt) && call.prompt_id !== "" && call.prompt_id !== state.ended_prompt;
 }
 function setWaiting(sessionId, context, waiting) {
   readGuardState(context.data, sessionId).status === "ok" && updateGuardState(
@@ -862,6 +901,8 @@ function newState(state, id, roots, call, context) {
     waiting: !1,
     host_pid: context.hostPid,
     ended_prompt: "",
+    host_left: !1,
+    others: {},
     accept_calls: [],
     answer_calls: []
   };

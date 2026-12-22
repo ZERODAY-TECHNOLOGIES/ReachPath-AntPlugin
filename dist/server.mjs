@@ -24107,8 +24107,8 @@ function readGuardState(dataDir, sessionId) {
   if (typeof value != "object" || value === null || Array.isArray(value)) return { status: "unreadable", reason: "corrupt" };
   let raw = value;
   if (raw.v !== GUARD_VERSION) return { status: "unreadable", reason: "version" };
-  let { state, task_id, read_roots, permission_mode, updated_at, waiting = !1, host_pid = 0, ended_prompt = "", accept_calls = [], answer_calls = [] } = raw;
-  return !STATES.some((name) => name === state) || typeof task_id != "string" || !isTextList(read_roots) || !isTextList(accept_calls) || !isTextList(answer_calls) || typeof permission_mode != "string" || typeof updated_at != "string" || typeof waiting != "boolean" || typeof host_pid != "number" || typeof ended_prompt != "string" ? { status: "unreadable", reason: "corrupt" } : {
+  let { state, task_id, read_roots, permission_mode, updated_at, waiting = !1, host_pid = 0, ended_prompt = "", host_left = !1, others = {}, accept_calls = [], answer_calls = [] } = raw;
+  return !STATES.some((name) => name === state) || typeof task_id != "string" || !isTextList(read_roots) || !isTextList(accept_calls) || !isTextList(answer_calls) || typeof permission_mode != "string" || typeof updated_at != "string" || typeof waiting != "boolean" || typeof host_pid != "number" || typeof ended_prompt != "string" || typeof host_left != "boolean" || !isTextMap(others) ? { status: "unreadable", reason: "corrupt" } : {
     status: "ok",
     state: {
       v: GUARD_VERSION,
@@ -24120,6 +24120,8 @@ function readGuardState(dataDir, sessionId) {
       waiting,
       host_pid,
       ended_prompt,
+      host_left,
+      others,
       accept_calls,
       answer_calls
     }
@@ -24224,6 +24226,9 @@ function findGuardSession(dataDir, options) {
 }
 function ofThisProcess(found, { env = process.env, ppid = process.ppid }) {
   return found.filter((entry) => entry.state.host_pid === ppid).sort((a, b) => Date.parse(b.state.updated_at) - Date.parse(a.state.updated_at))[0] ?? found.find((entry) => entry.sessionId === env.CLAUDE_CODE_SESSION_ID) ?? null;
+}
+function isTextMap(value) {
+  return typeof value == "object" && value !== null && !Array.isArray(value) && Object.values(value).every((item) => typeof item == "string");
 }
 function isTextList(value) {
   return Array.isArray(value) && value.every((item) => typeof item == "string");
