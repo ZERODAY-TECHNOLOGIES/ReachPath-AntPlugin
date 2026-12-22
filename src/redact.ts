@@ -1,6 +1,6 @@
 // Masks key formats we know before text leaves the computer. This is an extra net, not a guarantee.
 
-export const MASK = '[redacted]'
+export const MASK = "[redacted]";
 
 const patterns: Array<[RegExp, string]> = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g, MASK],
@@ -18,11 +18,11 @@ const patterns: Array<[RegExp, string]> = [
   [/\b[A-Za-z0-9]{70,}AZDO[A-Za-z0-9]{4}\b/g, MASK],
   [/\b(Bearer\s+)(?!\[redacted\])[A-Za-z0-9._~+/-]{20,}=*/gi, `$1${MASK}`],
   [/\b((?:AccountKey|SharedAccessKey)=)[A-Za-z0-9+/]{20,}=*/gi, `$1${MASK}`],
-]
+];
 
 export function redact(text: string, exact: readonly string[] = []): string {
-  let out = text
-  for (const value of exact) if (value.length >= 8) out = out.replaceAll(value, MASK)
-  for (const [pattern, replacement] of patterns) out = out.replace(pattern, replacement)
-  return out
+  let out = text;
+  for (const value of exact) if (value.length >= 8) out = out.replaceAll(value, MASK);
+  for (const [pattern, replacement] of patterns) out = out.replace(pattern, replacement);
+  return out;
 }

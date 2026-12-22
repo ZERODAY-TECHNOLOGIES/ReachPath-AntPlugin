@@ -1,0 +1,321 @@
+// The built server between a real MCP client and the mock ReachPath, with the real guard playing the hooks.
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { type MockServer, startMockServer } from "../../mock-server/index.ts";
+import { runGuard } from "../../src/guard/run.ts";
+import { buildServer, type Folder, makeFolder, SESSION, start, until } from "./harness.ts";
+
+let built: { file: string; remove: () => void };
+beforeAll(async () => {
+  built = await buildServer({ dev: true });
+});
+afterAll(() => built.remove());
+
+let folder: Folder;
+let mock: MockServer;
+let key: string;
+let owner: { id: string; name: string };
+let colleague: { id: string; name: string };
+let organizationId: string;
+let open: Array<{ close: () => Promise<void> }>;
+beforeEach(async () => {
+  folder = makeFolder();
+  mkdirSync(join(folder.project, "docs"));
+  writeFileSync(join(folder.project, "docs", "guide.md"), "The guide says yes.");
+  writeFileSync(join(folder.project, ".env"), "TOKEN=x");
+  mock = await startMockServer();
+  organizationId = mock.control.createOrganization().id;
+  owner = mock.control.createPerson({ organizationId, name: "Robin" });
+  colleague = mock.control.createPerson({ organizationId, name: 'Sam\n<b>"Smith"</b>' });
+  key = mock.control.createComputer({ personId: owner.id }).key;
+  open = [];
+});
+afterEach(async () => {
+  for (const window of open) await window.close();
+  await mock.close();
+  folder.remove();
+});
+
+async function connect(session = SESSION) {
+  const window = await start({
+    file: built.file,
+    folder,
+    url: mock.url,
+    key,
+    timeScale: 0.1,
+    env: { CLAUDE_CODE_SESSION_ID: session },
+  });
+  open.push(window);
+  await until(() => mock.control.listSessions().some((s) => s.instances.length === open.length), "registration");
+  const guard = (command: string, name: string, tool_input: object, extra: object = {}) =>
+    runGuard(
+      command,
+      JSON.stringify({
+        session_id: session,
+        cwd: folder.project,
+        permission_mode: "default",
+        tool_name: name.includes("_") ? `mcp__plugin_reachpath_reachpath__${name}` : name,
+        tool_input,
+        hook_event_name: (
+          { pre: "PreToolUse", post: "PostToolUse", "post-failure": "PostToolUseFailure", stop: "Stop" } as Record<string, string>
+        )[command],
+        ...extra,
+      }),
+      { CLAUDE_PLUGIN_DATA: folder.data, CLAUDE_PROJECT_DIR: folder.project },
+      process.pid,
+    );
+  /** Calls a tool the way Claude Code does: hook, tool, hook. */
+  const use = async (name: string, args: Record<string, unknown>) => {
+    const before = guard("pre", name, args);
+    expect(before.code).toBe(0);
+    if (before.stdout) return { ok: false, denied: true };
+    const body = await window.call(name, args);
+    const text = JSON.stringify(body);
+    if (body.ok) guard("post", name, args, { tool_response: [{ type: "text", text }] });
+    else guard("post-failure", name, args, { error: text });
+    return body;
+  };
+  return { ...window, guard, use, denied: (name: string, args: object) => guard("pre", name, args).stdout !== "" };
+}
+
+async function connected(session?: string) {
+  const window = await connect(session);
+  const { id } = mock.control.listSessions()[0]!;
+  mock.control.setSessionState(id, "connected");
+  mock.control.configureSession(id, { readRoots: ["docs"], permissionMode: "default" });
+  mock.control.createGrant({ sessionId: id, personId: colleague.id, level: "direct" });
+  return { ...window, sessionId: id };
+}
+const seen = (method: string, path: string) => mock.control.requests.filter((r) => r.method === method && r.path.endsWith(path));
+
+describe("the whole path", () => {
+  it("stays closed until the owner confirms the window", async () => {
+    const window = await connect();
+    expect(await window.call("tasks_list")).toMatchObject({ code: "session_not_connected" });
+    const { id } = mock.control.listSessions()[0]!;
+    mock.control.setSessionState(id, "connected");
+    expect(await window.call("tasks_list")).toEqual({ ok: true, tasks: [] });
+  });
+
+  it("carries a task from the notice to the file handed over", async () => {
+    const window = await connected();
+    const { id } = mock.control.createTask({
+      sessionId: window.sessionId,
+      requestedBy: colleague.id,
+      kind: "task",
+      title: "Summary",
+      text: "Summarize the guide.",
+    });
+    await until(() => window.notices.length === 1, "the notice");
+    expect(window.notices[0]).toEqual({
+      content: "You have a ReachPath task from Sam bSmith/b. Call task_accept to read it.",
+      meta: { task_id: id, kind: "task", requested_by: "Sam bSmith/b" },
+    });
+    expect((await window.use("tasks_list", {})).tasks).toMatchObject([
+      { id, kind: "task", title: "Summary", requested_by: "Sam bSmith/b" },
+    ]);
+
+    const accepted = await window.use("task_accept", { task_id: id });
+    expect(accepted).toMatchObject({ ok: true, id, kind: "task", text: "Summarize the guide.", source: { type: "person" } });
+    expect(window.denied("Bash", { command: "ls" })).toBe(false);
+
+    expect(await window.use("task_progress", { task_id: id, note: "Reading the guide." })).toEqual({ ok: true });
+    const { question_id } = await window.use("task_ask", { task_id: id, question: "How long should it be?" });
+    expect(await window.use("task_answers", { task_id: id })).toEqual({ ok: true, answers: [] });
+    mock.control.answerQuestion(question_id, colleague.id, "One sentence.");
+    await until(() => window.notices.length === 2, "the answer notice");
+    expect(window.notices[1]!.meta).toEqual({ task_id: id, kind: "answer", question_id });
+    expect(await window.use("task_answers", { task_id: id })).toMatchObject({
+      answers: [{ question_id, text: "One sentence." }],
+    });
+
+    const secret = "gh" + "p_" + "d".repeat(36);
+    expect(
+      await window.use("task_finish", {
+        task_id: id,
+        outcome: "done",
+        answer: `It says yes. ${secret}`,
+        files: ["docs/guide.md"],
+      }),
+    ).toEqual({ ok: true, state: "done" });
+    const task = mock.control.getTask(id);
+    expect(task).toMatchObject({ state: "done", answer: "It says yes. [redacted]", progress: ["Reading the guide."] });
+    expect(task.uploads).toMatchObject([
+      {
+        id: task.fileIds[0],
+        name: "guide.md",
+        size: 19,
+        sha256: createHash("sha256").update("The guide says yes.").digest("hex"),
+      },
+    ]);
+    // Finishing again changes nothing.
+    await window.use("task_finish", { task_id: id, outcome: "failed", answer: "again" });
+    expect(mock.control.getTask(id)).toMatchObject({ state: "done", answer: "It says yes. [redacted]" });
+    expect(window.visible()).not.toContain(key);
+    expect(window.stderr()).not.toMatch(/Summarize|guide|yes|Sam|Demo/);
+    expect(window.errors).toEqual([]);
+  });
+
+  it("answers a question shaped by an email while the window can only read", async () => {
+    const window = await connected();
+    const { id } = mock.control.createTask({
+      sessionId: window.sessionId,
+      requestedBy: colleague.id,
+      kind: "question",
+      text: "What does the guide say?",
+      source: { type: "email", label: "Email from Example" },
+    });
+    mock.control.approveTask(id, owner.id);
+    const accepted = await window.use("task_accept", { task_id: id });
+    expect(accepted).toMatchObject({
+      ok: true,
+      kind: "question",
+      source: { type: "email", label: "Email from Example" },
+      read_roots: ["docs"],
+      text: "This task was shaped by outside content. A person approved the exact text below.\n\nWhat does the guide say?",
+    });
+    expect(window.denied("Bash", { command: "ls" })).toBe(true);
+    expect(window.denied("Read", { file_path: join(folder.project, "docs", "guide.md") })).toBe(false);
+    if (process.platform !== "win32") {
+      expect(await window.use("project_search", { pattern: "*", text: "says" })).toEqual({
+        ok: true,
+        files: ["docs/guide.md"],
+        truncated: false,
+      });
+    }
+    expect(await window.call("task_finish", { task_id: id, outcome: "done", answer: "x", files: [".env"] })).toMatchObject({
+      code: "file_refused",
+    });
+    expect(await window.use("task_finish", { task_id: id, outcome: "done", answer: "It says yes." })).toEqual({
+      ok: true,
+      state: "done",
+    });
+    expect(window.denied("Bash", { command: "ls" })).toBe(true);
+    window.guard("stop", "x", {});
+    expect(window.denied("Bash", { command: "ls" })).toBe(false);
+  });
+
+  it("hands a question back when the hooks do not run", async () => {
+    const window = await connected();
+    const { id } = mock.control.createTask({
+      sessionId: window.sessionId,
+      requestedBy: colleague.id,
+      kind: "question",
+      text: "HIDDEN",
+    });
+    expect(await window.call("task_accept", { task_id: id })).toMatchObject({ code: "guard_unavailable" });
+    expect(mock.control.getTask(id).state).toBe("failed");
+    expect(window.visible()).not.toContain("HIDDEN");
+  });
+
+  it("gives a question back to the queue", async () => {
+    const window = await connected();
+    const { id } = mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "question" });
+    await window.use("task_accept", { task_id: id });
+    expect(await window.use("task_release", { task_id: id, reason: "The owner needs the window." })).toEqual({
+      ok: true,
+      state: "queued",
+    });
+  });
+
+  it("gives one task to one of two windows on the same project", async () => {
+    const first = await connected("window-1");
+    const second = await connect("window-2");
+    const { id } = mock.control.createTask({ sessionId: first.sessionId, requestedBy: colleague.id, kind: "task" });
+    const results = await Promise.all([first.use("task_accept", { task_id: id }), second.use("task_accept", { task_id: id })]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.find((r) => !r.ok)).toMatchObject({ code: "task_taken" });
+  });
+
+  it("stops the work when the task is cancelled", async () => {
+    const window = await connected();
+    const { id } = mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "task" });
+    await window.use("task_accept", { task_id: id });
+    mock.control.cancelTask(id, colleague.id, "Not needed");
+    await until(() => window.notices.some((n) => n.meta.kind === "cancelled"), "the cancellation");
+    expect(await window.use("task_finish", { task_id: id, outcome: "done", answer: "x" })).toMatchObject({ code: "task_closed" });
+  });
+
+  it("reads the CRM as outside content", async () => {
+    const window = await connected();
+    const { id } = mock.control.createCompany({
+      organizationId,
+      name: "Example Ltd",
+      threads: [{ subject: "Hidden", visibleTo: [colleague.id] }, { subject: "Shared" }],
+    });
+    expect(await window.call("crm_search", { query: "example" })).toMatchObject({
+      ok: true,
+      outside_content: true,
+      data: { companies: [{ id, name: "Example Ltd" }] },
+    });
+    const record = await window.call("crm_get", { company_id: id });
+    expect(record).toMatchObject({ outside_content: true, data: { name: "Example Ltd", threads: [{ subject: "Shared" }] } });
+    expect(JSON.stringify(record)).not.toContain("Hidden");
+  });
+});
+
+describe("a bad network", () => {
+  it("repeats a write with the same Idempotency-Key, so nothing happens twice", async () => {
+    const window = await connected();
+    const { id } = mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "task" });
+    await window.use("task_accept", { task_id: id });
+    mock.control.forceError({ path: "/progress", drop: "after" });
+    mock.control.forceError({ path: "/progress", status: 503 });
+    expect(await window.use("task_progress", { task_id: id, note: "Half way." })).toEqual({ ok: true });
+    const attempts = seen("POST", "/progress");
+    expect(attempts).toHaveLength(3);
+    expect(new Set(attempts.map((r) => r.idempotencyKey)).size).toBe(1);
+    expect(mock.control.getTask(id).progress).toEqual(["Half way."]);
+  });
+
+  it("waits as long as Retry-After says", async () => {
+    const window = await connected();
+    const { id } = mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "task" });
+    await window.use("task_accept", { task_id: id });
+    mock.control.forceError({ path: "/progress", code: "slow_down", retryAfterSeconds: 5 });
+    const started = Date.now();
+    expect(await window.use("task_progress", { task_id: id, note: "x" })).toEqual({ ok: true });
+    // 5 seconds at one tenth of the time.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(490);
+    expect(new Set(seen("POST", "/progress").map((r) => r.idempotencyKey)).size).toBe(1);
+  });
+
+  it("finds tasks by asking while the event stream is down, and announces each once", async () => {
+    const window = await connected();
+    await until(() => seen("GET", "/events").length === 1 && seen("GET", "/tasks").length >= 1, "the stream");
+    mock.control.forceError({ method: "GET", path: "/events", status: 503, times: 1000 });
+    mock.control.dropConnections();
+    await until(() => seen("GET", "/events").length >= 2, "a refused stream");
+    const { id } = mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "question" });
+    await until(() => window.notices.length === 1, "the notice from the list");
+    expect(window.notices[0]!.meta.task_id).toBe(id);
+    mock.control.clearErrors();
+    const asked = seen("GET", "/tasks").length;
+    await until(() => seen("GET", "/tasks").length >= asked + 1, "another check");
+    expect(window.notices).toHaveLength(1);
+  });
+
+  it("learns about an answer while the event stream is down", async () => {
+    const window = await connected();
+    const { id } = mock.control.createTask({ sessionId: window.sessionId, requestedBy: colleague.id, kind: "task" });
+    await window.use("task_accept", { task_id: id });
+    const { question_id } = await window.use("task_ask", { task_id: id, question: "Which one?" });
+    mock.control.forceError({ method: "GET", path: "/events", status: 503, times: 1000 });
+    mock.control.dropConnections();
+    await until(() => seen("GET", "/events").length >= 2, "a refused stream");
+    mock.control.answerQuestion(question_id, colleague.id, "The first.");
+    await until(() => window.notices.some((n) => n.meta.kind === "answer"), "the answer notice");
+  });
+});
+
+describe("closing", () => {
+  it("tells ReachPath that the window is gone", async () => {
+    const window = await connected();
+    expect(mock.control.getSession(window.sessionId).online).toBe(true);
+    await window.close();
+    open = [];
+    await until(() => !mock.control.getSession(window.sessionId).online, "the goodbye", 2000);
+  });
+});

@@ -1,317 +1,492 @@
-import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ApiError } from '../../src/api.ts'
-import { writeGuardState, type GuardStateName } from '../../src/guard-state.ts'
-import { createTools } from '../../src/tools.ts'
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ApiError } from "../../src/api.ts";
+import { writeGuardState, type GuardStateName } from "../../src/guard-state.ts";
+import { createTools } from "../../src/tools.ts";
 
-const task = '01JFABC0000000000000000000'
-const other = '01JFABC0000000000000000009'
-const person = { id: '01JFABC0000000000000000003', name: 'Ada\n<Lovelace>' }
-const question = '01JFABC0000000000000000004'
-const secret = 'gh' + 'p_' + 'd'.repeat(36)
+const task = "01JFABC0000000000000000000";
+const other = "01JFABC0000000000000000009";
+const person = { id: "01JFABC0000000000000000003", name: "Ada\n<Lovelace>" };
+const question = "01JFABC0000000000000000004";
+const secret = "gh" + "p_" + "d".repeat(36);
 
-let dir: string
-let project: string
-let data: string
+let dir: string;
+let project: string;
+let data: string;
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), 'rp tools ')))
-  project = join(dir, 'Demo')
-  data = join(dir, 'data')
-  mkdirSync(join(project, 'docs'), { recursive: true })
-  mkdirSync(join(project, 'private'))
-  writeFileSync(join(project, 'docs', 'guide.md'), 'the guide')
-  writeFileSync(join(project, 'private', 'plan.md'), 'the plan')
-  writeFileSync(join(project, '.env'), 'x')
-})
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "rp tools ")));
+  project = join(dir, "Demo");
+  data = join(dir, "data");
+  mkdirSync(join(project, "docs"), { recursive: true });
+  mkdirSync(join(project, "private"));
+  writeFileSync(join(project, "docs", "guide.md"), "the guide");
+  writeFileSync(join(project, "private", "plan.md"), "the plan");
+  writeFileSync(join(project, ".env"), "x");
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const guard = (state: GuardStateName, over: Record<string, unknown> = {}) =>
-  writeGuardState(data, 's1', { v: 1, state, task_id: task, read_roots: [], permission_mode: 'plan', updated_at: new Date().toISOString(), waiting: false, host_pid: 0, ...over })
+  writeGuardState(data, "s1", {
+    v: 1,
+    state,
+    task_id: task,
+    read_roots: [],
+    permission_mode: "plan",
+    updated_at: new Date().toISOString(),
+    waiting: false,
+    host_pid: 0,
+    ended_prompt: "",
+    ...over,
+  });
 
 const accepted = (over: Record<string, unknown> = {}) => ({
-  id: task, kind: 'task', title: 'Write it', text: 'Please write it.', text_sha256: 'a'.repeat(64), requested_by: person,
-  source: { type: 'person', label: 'Ada' }, expected: null, read_roots: [], lease_seconds: 90, expires_at: '2030-01-01T00:00:00Z', ...over,
-})
+  id: task,
+  kind: "task",
+  title: "Write it",
+  text: "Please write it.",
+  text_sha256: "a".repeat(64),
+  requested_by: person,
+  source: { type: "person", label: "Ada" },
+  expected: null,
+  read_roots: [],
+  lease_seconds: 90,
+  expires_at: "2030-01-01T00:00:00Z",
+  ...over,
+});
 
-type Reply = unknown | ((body: any) => unknown)
+type Reply = unknown | ((body: any) => unknown);
 function setup(replies: Record<string, Reply>, options: Partial<Parameters<typeof createTools>[0]> = {}) {
-  const calls: Array<{ path: string; body?: any }> = []
+  const calls: Array<{ path: string; body?: any }> = [];
   const answer = async (path: string, body?: unknown) => {
-    calls.push(body === undefined ? { path } : { path, body })
-    const reply = replies[path]
-    const value = typeof reply === 'function' ? (reply as (b: unknown) => unknown)(body) : reply
-    if (value instanceof Error) throw value
-    return value
-  }
+    calls.push(body === undefined ? { path } : { path, body });
+    const reply = replies[path];
+    const value = typeof reply === "function" ? (reply as (b: unknown) => unknown)(body) : reply;
+    if (value instanceof Error) throw value;
+    return value;
+  };
   const tools = createTools({
     problem: null,
-    api: { get: (p: string) => answer(p), post: (p: string, b: unknown) => answer(p, b), upload: (p: string, f: FormData) => answer(p, f) } as any,
+    api: {
+      get: (p: string) => answer(p),
+      post: (p: string, b: unknown) => answer(p, b),
+      upload: (p: string, f: FormData) => answer(p, f),
+    } as any,
     ready: async () => {},
-    instanceId: '01JFABC0000000000000000001',
+    instanceId: "01JFABC0000000000000000001",
     projectDir: project,
     dataDir: data,
-    env: { CLAUDE_CODE_SESSION_ID: 's1' },
-    platform: 'win32',
+    env: { CLAUDE_CODE_SESSION_ID: "s1" },
+    platform: "win32",
     supported: () => true,
     log: () => {},
     ...options,
-  })
+  });
   const call = async (name: string, args: unknown = {}) => {
-    const result = await tools.call(name, args)
-    expect(result.content).toHaveLength(1)
-    const body = JSON.parse(result.content[0]!.text)
-    expect(body.ok).toBe(!result.isError)
-    return body
-  }
-  return { tools, call, calls }
+    const result = await tools.call(name, args);
+    expect(result.content).toHaveLength(1);
+    const body = JSON.parse(result.content[0]!.text);
+    expect(body.ok).toBe(!result.isError);
+    return body;
+  };
+  return { tools, call, calls };
 }
-const t = (rest: string) => `/tasks/${task}/${rest}`
+const t = (rest: string) => `/tasks/${task}/${rest}`;
 
-describe('the list of tools', () => {
-  it('has the documented names, and marks only reading tools as read only', () => {
-    const list = setup({}).tools.list()
-    expect(list.map((x) => x.name)).toEqual(['tasks_list', 'task_accept', 'task_progress', 'task_ask', 'task_answers', 'task_finish', 'task_release', 'crm_search', 'crm_get'])
-    expect(list.filter((x) => x.annotations.readOnlyHint).map((x) => x.name)).toEqual(['tasks_list', 'task_answers', 'crm_search', 'crm_get'])
-    for (const tool of list) expect(tool.inputSchema).toMatchObject({ type: 'object', additionalProperties: false })
-    const finish = list.find((x) => x.name === 'task_finish')!.inputSchema as any
-    expect(finish.required).toEqual(['task_id', 'outcome', 'answer'])
-    expect(finish.properties.answer).toMatchObject({ minLength: 1, maxLength: 100_000 })
-    expect(finish.properties.files).toMatchObject({ maxItems: 10 })
-  })
+describe("the list of tools", () => {
+  it("has the documented names, and marks only reading tools as read only", () => {
+    const list = setup({}).tools.list();
+    expect(list.map((x) => x.name)).toEqual([
+      "tasks_list",
+      "task_accept",
+      "task_progress",
+      "task_ask",
+      "task_answers",
+      "task_finish",
+      "task_release",
+      "crm_search",
+      "crm_get",
+    ]);
+    expect(list.filter((x) => x.annotations.readOnlyHint).map((x) => x.name)).toEqual([
+      "tasks_list",
+      "task_answers",
+      "crm_search",
+      "crm_get",
+    ]);
+    for (const tool of list) expect(tool.inputSchema).toMatchObject({ type: "object", additionalProperties: false });
+    const finish = list.find((x) => x.name === "task_finish")!.inputSchema as any;
+    expect(finish.required).toEqual(["task_id", "outcome", "answer"]);
+    expect(finish.properties.answer).toMatchObject({ minLength: 1, maxLength: 100_000 });
+    expect(finish.properties.files).toMatchObject({ maxItems: 10 });
+  });
 
-  it('has no task tools in an old Claude Code, and says why', async () => {
-    const { tools, call, calls } = setup({}, { supported: () => false })
-    expect(tools.list().map((x) => x.name)).toEqual(['tasks_list', 'crm_search', 'crm_get'])
-    expect(await call('tasks_list')).toEqual({ ok: false, code: 'client_too_old', message: 'Update Claude Code to version 2.1.295 or later to use ReachPath tasks.' })
-    expect(await call('task_accept', { task_id: task })).toMatchObject({ code: 'client_too_old' })
-    expect(calls).toEqual([])
-  })
-})
+  it("has no task tools in an old Claude Code, and says why", async () => {
+    const { tools, call, calls } = setup({}, { supported: () => false });
+    expect(tools.list().map((x) => x.name)).toEqual(["tasks_list", "crm_search", "crm_get"]);
+    expect(await call("tasks_list")).toEqual({
+      ok: false,
+      code: "client_too_old",
+      message: "Update Claude Code to version 2.1.295 or later to use ReachPath tasks.",
+    });
+    expect(await call("task_accept", { task_id: task })).toMatchObject({ code: "client_too_old" });
+    expect(calls).toEqual([]);
+  });
+});
 
-describe('errors', () => {
-  it('explains a plugin that is not configured, for every tool', async () => {
-    const { tools, call } = setup({}, { problem: 'ReachPath is not configured: x.' })
-    for (const { name } of tools.list()) expect(await call(name)).toEqual({ ok: false, code: 'not_configured', message: 'ReachPath is not configured: x.' })
-  })
+describe("errors", () => {
+  it("explains a plugin that is not configured, for every tool", async () => {
+    const { tools, call } = setup({}, { problem: "ReachPath is not configured: x." });
+    for (const { name } of tools.list())
+      expect(await call(name)).toEqual({ ok: false, code: "not_configured", message: "ReachPath is not configured: x." });
+  });
   it.each([
-    ['task_accept', {}], ['task_accept', { task_id: '../x' }], ['task_accept', { task_id: task, extra: 1 }],
-    ['task_progress', { task_id: task, note: '' }], ['task_progress', { task_id: task, note: 'x'.repeat(281) }],
-    ['task_ask', { task_id: task, question: 'x'.repeat(2001) }],
-    ['task_finish', { task_id: task, outcome: 'maybe', answer: 'x' }], ['task_finish', { task_id: task, outcome: 'done', answer: '' }],
-    ['task_finish', { task_id: task, outcome: 'done', answer: 'x', files: Array(11).fill('a') }],
-    ['task_release', { task_id: task, reason: 'x'.repeat(281) }],
-    ['crm_search', { query: 'x' }], ['crm_search', { query: 'xx', limit: 21 }], ['crm_get', { company_id: 'x' }],
-  ])('refuses wrong input for %s without a request', async (name, args) => {
-    const { call, calls } = setup({})
-    expect(await call(name as string, args)).toMatchObject({ code: 'invalid' })
-    expect(calls).toEqual([])
-  })
-  it('passes on the reason ReachPath gives', async () => {
-    guard('accepting')
-    const { call } = setup({ [t('accept')]: new ApiError('task_taken', 'Already taken by another window.') })
-    expect(await call('task_accept', { task_id: task })).toEqual({ ok: false, code: 'task_taken', message: 'Already taken by another window.' })
-  })
-  it('never shows the text of an unexpected error', async () => {
-    const { call } = setup({ '/tasks': new Error('/home/someone/secret') })
-    expect(await call('tasks_list')).toEqual({ ok: false, code: 'internal', message: 'The ReachPath plugin could not do this. Try again.' })
-  })
-  it('rejects a tool that does not exist', async () => {
-    await expect(setup({}).tools.call('nope', {})).rejects.toThrow(/Unknown tool/)
-  })
-})
+    ["task_accept", {}],
+    ["task_accept", { task_id: "../x" }],
+    ["task_accept", { task_id: task, extra: 1 }],
+    ["task_progress", { task_id: task, note: "" }],
+    ["task_progress", { task_id: task, note: "x".repeat(281) }],
+    ["task_ask", { task_id: task, question: "x".repeat(2001) }],
+    ["task_finish", { task_id: task, outcome: "maybe", answer: "x" }],
+    ["task_finish", { task_id: task, outcome: "done", answer: "" }],
+    ["task_finish", { task_id: task, outcome: "done", answer: "x", files: Array(11).fill("a") }],
+    ["task_release", { task_id: task, reason: "x".repeat(281) }],
+    ["crm_search", { query: "x" }],
+    ["crm_search", { query: "xx", limit: 21 }],
+    ["crm_get", { company_id: "x" }],
+  ])("refuses wrong input for %s without a request", async (name, args) => {
+    const { call, calls } = setup({});
+    expect(await call(name as string, args)).toMatchObject({ code: "invalid" });
+    expect(calls).toEqual([]);
+  });
+  it("passes on the reason ReachPath gives", async () => {
+    guard("accepting");
+    const { call } = setup({ [t("accept")]: new ApiError("task_taken", "Already taken by another window.") });
+    expect(await call("task_accept", { task_id: task })).toEqual({
+      ok: false,
+      code: "task_taken",
+      message: "Already taken by another window.",
+    });
+  });
+  it("never shows the text of an unexpected error", async () => {
+    const { call } = setup({ "/tasks": new Error("/home/someone/secret") });
+    expect(await call("tasks_list")).toEqual({
+      ok: false,
+      code: "internal",
+      message: "The ReachPath plugin could not do this. Try again.",
+    });
+  });
+  it("rejects a tool that does not exist", async () => {
+    await expect(setup({}).tools.call("nope", {})).rejects.toThrow(/Unknown tool/);
+  });
+});
 
-describe('tasks', () => {
-  it('lists what is waiting', async () => {
-    const { call } = setup({ '/tasks': { tasks: [{ id: task, kind: 'question', title: 'A\ntitle', requested_by: person, expires_at: '2030-01-01T00:00:00Z' }] } })
-    expect(await call('tasks_list')).toEqual({ ok: true, tasks: [{ id: task, kind: 'question', title: 'A title', requested_by: 'Ada Lovelace', expires_at: '2030-01-01T00:00:00Z' }] })
-  })
+describe("tasks", () => {
+  it("lists what is waiting", async () => {
+    const { call } = setup({
+      "/tasks": {
+        tasks: [{ id: task, kind: "question", title: "A\ntitle", requested_by: person, expires_at: "2030-01-01T00:00:00Z" }],
+      },
+    });
+    expect(await call("tasks_list")).toEqual({
+      ok: true,
+      tasks: [{ id: task, kind: "question", title: "A title", requested_by: "Ada Lovelace", expires_at: "2030-01-01T00:00:00Z" }],
+    });
+  });
 
-  it('accepts a task, reports the permission mode and becomes active', async () => {
-    guard('accepting')
-    const { call, calls, tools } = setup({ [t('accept')]: accepted() })
-    expect(await call('task_accept', { task_id: task })).toEqual({
-      ok: true, id: task, kind: 'task', text: 'Please write it.', requested_by: 'Ada Lovelace', source: { type: 'person', label: 'Ada' }, expected: null, expires_at: '2030-01-01T00:00:00Z', read_roots: [],
-    })
-    expect(calls[0]!.body).toEqual({ instance_id: '01JFABC0000000000000000001', permission_mode: 'plan' })
-    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: false })
-    guard('task', { waiting: true })
-    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: true })
-  })
+  it("accepts a task, reports the permission mode and becomes active", async () => {
+    guard("accepting");
+    const { call, calls, tools } = setup({ [t("accept")]: accepted() });
+    expect(await call("task_accept", { task_id: task })).toEqual({
+      ok: true,
+      id: task,
+      kind: "task",
+      text: "Please write it.",
+      requested_by: "Ada Lovelace",
+      source: { type: "person", label: "Ada" },
+      expected: null,
+      expires_at: "2030-01-01T00:00:00Z",
+      read_roots: [],
+    });
+    expect(calls[0]!.body).toEqual({ instance_id: "01JFABC0000000000000000001", permission_mode: "plan" });
+    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: false });
+    guard("task", { waiting: true });
+    expect(tools.status()).toEqual({ active_task_id: task, waiting_in_window: true });
+  });
 
-  it('reports an unknown permission mode without a guard note', async () => {
-    const { call, calls } = setup({ [t('accept')]: accepted() })
-    await call('task_accept', { task_id: task })
-    expect(calls[0]!.body.permission_mode).toBe('unknown')
-  })
+  it("reports an unknown permission mode without a guard note", async () => {
+    const { call, calls } = setup({ [t("accept")]: accepted() });
+    await call("task_accept", { task_id: task });
+    expect(calls[0]!.body.permission_mode).toBe("unknown");
+  });
 
-  it('marks text shaped by outside content', async () => {
-    guard('accepting')
-    const { call } = setup({ [t('accept')]: accepted({ source: { type: 'email', label: 'Email from "Example"' } }) })
-    const body = await call('task_accept', { task_id: task })
-    expect(body.text).toBe('This task was shaped by outside content. A person approved the exact text below.\n\nPlease write it.')
-    expect(body.source).toEqual({ type: 'email', label: 'Email from Example' })
-  })
+  it("marks text shaped by outside content", async () => {
+    guard("accepting");
+    const { call } = setup({ [t("accept")]: accepted({ source: { type: "email", label: 'Email from "Example"' } }) });
+    const body = await call("task_accept", { task_id: task });
+    expect(body.text).toBe(
+      "This task was shaped by outside content. A person approved the exact text below.\n\nPlease write it.",
+    );
+    expect(body.source).toEqual({ type: "email", label: "Email from Example" });
+  });
 
-  it('hands a question back as failed when the guard is not on, without showing its text', async () => {
-    const { call, calls, tools } = setup({ [t('accept')]: accepted({ kind: 'question', text: 'HIDDEN' }), [t('finish')]: { state: 'failed' } })
-    const body = await call('task_accept', { task_id: task })
-    expect(body).toMatchObject({ ok: false, code: 'guard_unavailable' })
-    expect(JSON.stringify(body)).not.toContain('HIDDEN')
-    expect(calls[1]).toMatchObject({ path: t('finish'), body: { outcome: 'failed', file_ids: [] } })
-    expect(tools.status().active_task_id).toBeNull()
-  })
+  it("hands a question back as failed when the guard is not on, without showing its text", async () => {
+    const { call, calls, tools } = setup({
+      [t("accept")]: accepted({ kind: "question", text: "HIDDEN" }),
+      [t("finish")]: { state: "failed" },
+    });
+    const body = await call("task_accept", { task_id: task });
+    expect(body).toMatchObject({ ok: false, code: "guard_unavailable" });
+    expect(JSON.stringify(body)).not.toContain("HIDDEN");
+    expect(calls[1]).toMatchObject({ path: t("finish"), body: { outcome: "failed", file_ids: [] } });
+    expect(tools.status().active_task_id).toBeNull();
+  });
 
-  it('works on one task at a time', async () => {
-    guard('accepting')
-    const { call } = setup({ [t('accept')]: accepted() })
-    await call('task_accept', { task_id: task })
-    expect(await call('task_accept', { task_id: other })).toMatchObject({ code: 'task_in_progress' })
-    expect(await call('task_accept', { task_id: task })).toMatchObject({ ok: true })
-  })
+  it("works on one task at a time", async () => {
+    guard("accepting");
+    const { call } = setup({ [t("accept")]: accepted() });
+    await call("task_accept", { task_id: task });
+    expect(await call("task_accept", { task_id: other })).toMatchObject({ code: "task_in_progress" });
+    expect(await call("task_accept", { task_id: task })).toMatchObject({ ok: true });
+  });
 
-  it('masks keys in everything it sends', async () => {
-    const { call, calls } = setup({ [t('progress')]: undefined, [t('questions')]: { question_id: question }, [t('finish')]: { state: 'done' }, [t('release')]: { state: 'queued' } })
-    expect(await call('task_progress', { task_id: task, note: `n ${secret}` })).toEqual({ ok: true })
-    expect(await call('task_ask', { task_id: task, question: `q ${secret}` })).toEqual({ ok: true, question_id: question })
-    expect(await call('task_finish', { task_id: task, outcome: 'done', answer: `a ${secret}` })).toEqual({ ok: true, state: 'done' })
-    expect(await call('task_release', { task_id: task, reason: `r ${secret}` })).toEqual({ ok: true, state: 'queued' })
-    expect(await call('task_release', { task_id: task })).toEqual({ ok: true, state: 'queued' })
+  it("masks keys in everything it sends", async () => {
+    const { call, calls } = setup({
+      [t("progress")]: undefined,
+      [t("questions")]: { question_id: question },
+      [t("finish")]: { state: "done" },
+      [t("release")]: { state: "queued" },
+    });
+    expect(await call("task_progress", { task_id: task, note: `n ${secret}` })).toEqual({ ok: true });
+    expect(await call("task_ask", { task_id: task, question: `q ${secret}` })).toEqual({ ok: true, question_id: question });
+    expect(await call("task_finish", { task_id: task, outcome: "done", answer: `a ${secret}` })).toEqual({
+      ok: true,
+      state: "done",
+    });
+    expect(await call("task_release", { task_id: task, reason: `r ${secret}` })).toEqual({ ok: true, state: "queued" });
+    expect(await call("task_release", { task_id: task })).toEqual({ ok: true, state: "queued" });
     expect(calls.map((c) => c.body)).toEqual([
-      { note: 'n [redacted]' }, { question: 'q [redacted]' },
-      { instance_id: '01JFABC0000000000000000001', outcome: 'done', answer: 'a [redacted]', file_ids: [] },
-      { reason: 'r [redacted]' }, { reason: '' },
-    ])
-  })
+      { note: "n [redacted]" },
+      { question: "q [redacted]" },
+      { instance_id: "01JFABC0000000000000000001", outcome: "done", answer: "a [redacted]", file_ids: [] },
+      { reason: "r [redacted]" },
+      { reason: "" },
+    ]);
+  });
 
-  it('reads answers, and knows which questions are still open', async () => {
-    guard('accepting')
-    const { call, tools } = setup({ [t('accept')]: accepted(), [t('questions')]: { question_id: question }, [t('answers')]: { answers: [{ question_id: question, text: 'Yes.', answered_by: person }] } })
-    await call('task_accept', { task_id: task })
-    await call('task_ask', { task_id: task, question: 'Which one?' })
-    expect(tools.openQuestions()).toEqual([question])
-    expect(await call('task_answers', { task_id: task })).toEqual({ ok: true, answers: [{ question_id: question, text: 'Yes.', answered_by: 'Ada Lovelace' }] })
-    expect(tools.openQuestions()).toEqual([])
-  })
+  it("reads answers, and knows which questions are still open", async () => {
+    guard("accepting");
+    const { call, tools } = setup({
+      [t("accept")]: accepted(),
+      [t("questions")]: { question_id: question },
+      [t("answers")]: { answers: [{ question_id: question, text: "Yes.", answered_by: person }] },
+    });
+    await call("task_accept", { task_id: task });
+    await call("task_ask", { task_id: task, question: "Which one?" });
+    expect(tools.openQuestions()).toEqual([question]);
+    expect(await call("task_answers", { task_id: task })).toEqual({
+      ok: true,
+      answers: [{ question_id: question, text: "Yes.", answered_by: "Ada Lovelace" }],
+    });
+    expect(tools.openQuestions()).toEqual([]);
+  });
 
-  it('forgets the task after it ends, also when ReachPath says it is closed', async () => {
-    guard('accepting')
-    let closed = false
-    const { call, tools } = setup({ [t('accept')]: accepted(), [t('finish')]: () => (closed ? new ApiError('task_closed', 'x') : { state: 'done' }) })
+  it("forgets the task after it ends, also when ReachPath says it is closed", async () => {
+    guard("accepting");
+    let closed = false;
+    const { call, tools } = setup({
+      [t("accept")]: accepted(),
+      [t("finish")]: () => (closed ? new ApiError("task_closed", "x") : { state: "done" }),
+    });
     for (closed of [false, true]) {
-      await call('task_accept', { task_id: task })
-      expect(tools.status().active_task_id).toBe(task)
-      await call('task_finish', { task_id: task, outcome: 'done', answer: 'x' })
-      expect(tools.status().active_task_id).toBeNull()
+      await call("task_accept", { task_id: task });
+      expect(tools.status().active_task_id).toBe(task);
+      await call("task_finish", { task_id: task, outcome: "done", answer: "x" });
+      expect(tools.status().active_task_id).toBeNull();
     }
-  })
-})
+  });
+});
 
-describe('files', () => {
+describe("taking the window back", () => {
+  it("forgets the task even when ReachPath does not answer", async () => {
+    guard("accepting");
+    const { call, tools } = setup({ [t("accept")]: accepted(), [t("release")]: new ApiError("unavailable", "x") });
+    await call("task_accept", { task_id: task });
+    expect(await call("task_release", { task_id: task })).toMatchObject({ code: "unavailable" });
+    expect(tools.status().active_task_id).toBeNull();
+  });
+  it("keeps the task when only the progress was refused", async () => {
+    guard("accepting");
+    const { call, tools } = setup({
+      [t("accept")]: accepted(),
+      [t("progress")]: new ApiError("access_revoked", "x"),
+      [t("finish")]: new ApiError("access_revoked", "x"),
+    });
+    await call("task_accept", { task_id: task });
+    await call("task_progress", { task_id: task, note: "x" });
+    expect(tools.status().active_task_id).toBe(task);
+    await call("task_finish", { task_id: task, outcome: "done", answer: "x" });
+    expect(tools.status().active_task_id).toBeNull();
+  });
+});
+
+describe("files", () => {
   const uploaded = async (form: FormData) => {
-    const file = form.get('file') as File
-    return { name: form.get('name'), sha256: form.get('sha256'), text: await file.text() }
-  }
+    const file = form.get("file") as File;
+    return { name: form.get("name"), sha256: form.get("sha256"), text: await file.text() };
+  };
 
-  it('uploads, then finishes with the ids', async () => {
-    guard('accepting')
-    const { call, calls } = setup({ [t('accept')]: accepted(), [t('files')]: { file_id: question }, [t('finish')]: { state: 'done' } })
-    await call('task_accept', { task_id: task })
-    expect(await call('task_finish', { task_id: task, outcome: 'done', answer: 'x', files: ['docs/guide.md'] })).toEqual({ ok: true, state: 'done' })
-    expect(await uploaded(calls[1]!.body)).toEqual({ name: 'guide.md', sha256: createHash('sha256').update('the guide').digest('hex'), text: 'the guide' })
-    expect(calls[2]!.body.file_ids).toEqual([question])
-  })
+  it("uploads, then finishes with the ids", async () => {
+    guard("accepting");
+    const { call, calls } = setup({
+      [t("accept")]: accepted(),
+      [t("files")]: { file_id: question },
+      [t("finish")]: { state: "done" },
+    });
+    await call("task_accept", { task_id: task });
+    expect(await call("task_finish", { task_id: task, outcome: "done", answer: "x", files: ["docs/guide.md"] })).toEqual({
+      ok: true,
+      state: "done",
+    });
+    expect(await uploaded(calls[1]!.body)).toEqual({
+      name: "guide.md",
+      sha256: createHash("sha256").update("the guide").digest("hex"),
+      text: "the guide",
+    });
+    expect(calls[2]!.body.file_ids).toEqual([question]);
+  });
 
-  it('refuses all when one is refused, names it, and sends nothing', async () => {
-    guard('accepting')
-    const { call, calls } = setup({ [t('accept')]: accepted() })
-    await call('task_accept', { task_id: task })
-    for (const bad of ['.env', '../outside.txt', 'missing.txt', join(project, 'docs/guide.md'), 'docs']) {
-      const body = await call('task_finish', { task_id: task, outcome: 'done', answer: 'x', files: ['docs/guide.md', bad] })
-      expect(body.code).toBe('file_refused')
-      expect(body.message).toContain(bad.startsWith(dir) ? 'guide.md' : bad)
-      expect(body.message).not.toContain(dir)
+  it("refuses all when one is refused, names it, and sends nothing", async () => {
+    guard("accepting");
+    const { call, calls } = setup({ [t("accept")]: accepted() });
+    await call("task_accept", { task_id: task });
+    for (const bad of [".env", "../outside.txt", "missing.txt", join(project, "docs/guide.md"), "docs"]) {
+      const body = await call("task_finish", { task_id: task, outcome: "done", answer: "x", files: ["docs/guide.md", bad] });
+      expect(body.code).toBe("file_refused");
+      expect(body.message).toContain(bad.startsWith(dir) ? "guide.md" : bad);
+      expect(body.message).not.toContain(dir);
     }
-    expect(calls).toHaveLength(1)
-  })
+    expect(calls).toHaveLength(1);
+  });
 
-  it.skipIf(process.platform === 'win32')('refuses a link that leads out of the project', async () => {
-    guard('accepting')
-    writeFileSync(join(dir, 'outside.txt'), 'x')
-    symlinkSync(join(dir, 'outside.txt'), join(project, 'inside.txt'))
-    const { call } = setup({ [t('accept')]: accepted() })
-    await call('task_accept', { task_id: task })
-    expect(await call('task_finish', { task_id: task, outcome: 'done', answer: 'x', files: ['inside.txt'] })).toMatchObject({ code: 'file_refused' })
-  })
+  it.skipIf(process.platform === "win32")("refuses a link that leads out of the project", async () => {
+    guard("accepting");
+    writeFileSync(join(dir, "outside.txt"), "x");
+    symlinkSync(join(dir, "outside.txt"), join(project, "inside.txt"));
+    const { call } = setup({ [t("accept")]: accepted() });
+    await call("task_accept", { task_id: task });
+    expect(await call("task_finish", { task_id: task, outcome: "done", answer: "x", files: ["inside.txt"] })).toMatchObject({
+      code: "file_refused",
+    });
+  });
 
-  it('lets a question hand over only what it may read', async () => {
-    guard('accepting')
-    const { call, calls } = setup({ [t('accept')]: accepted({ kind: 'question', read_roots: ['docs'] }), [t('files')]: { file_id: question }, [t('finish')]: { state: 'done' } })
-    expect((await call('task_accept', { task_id: task })).read_roots).toEqual(['docs'])
-    expect(await call('task_finish', { task_id: task, outcome: 'done', answer: 'x', files: ['private/plan.md'] })).toMatchObject({ code: 'file_refused' })
-    expect(await call('task_finish', { task_id: task, outcome: 'done', answer: 'x', files: ['docs/guide.md'] })).toMatchObject({ ok: true })
-    expect(calls).toHaveLength(3)
-  })
+  it("lets a question hand over only what it may read", async () => {
+    guard("accepting");
+    const { call, calls } = setup({
+      [t("accept")]: accepted({ kind: "question", read_roots: ["docs"] }),
+      [t("files")]: { file_id: question },
+      [t("finish")]: { state: "done" },
+    });
+    expect((await call("task_accept", { task_id: task })).read_roots).toEqual(["docs"]);
+    expect(await call("task_finish", { task_id: task, outcome: "done", answer: "x", files: ["private/plan.md"] })).toMatchObject({
+      code: "file_refused",
+    });
+    expect(await call("task_finish", { task_id: task, outcome: "done", answer: "x", files: ["docs/guide.md"] })).toMatchObject({
+      ok: true,
+    });
+    expect(calls).toHaveLength(3);
+  });
 
-  it('hands over nothing for a task this window did not accept', async () => {
-    const { call, calls } = setup({})
-    expect(await call('task_finish', { task_id: task, outcome: 'done', answer: 'x', files: ['docs/guide.md'] })).toMatchObject({ code: 'file_refused' })
-    expect(calls).toEqual([])
-  })
+  it("hands over nothing for a task this window did not accept", async () => {
+    const { call, calls } = setup({});
+    expect(await call("task_finish", { task_id: task, outcome: "done", answer: "x", files: ["docs/guide.md"] })).toMatchObject({
+      code: "file_refused",
+    });
+    expect(calls).toEqual([]);
+  });
 
-  it('does not upload the same file again when the finish is repeated', async () => {
-    guard('accepting')
-    let down = true
-    const { call, calls } = setup({ [t('accept')]: accepted(), [t('files')]: { file_id: question }, [t('finish')]: () => (down ? new ApiError('unavailable', 'x') : { state: 'done' }) })
-    await call('task_accept', { task_id: task })
-    const args = { task_id: task, outcome: 'done', answer: 'x', files: ['docs/guide.md'] }
-    expect(await call('task_finish', args)).toMatchObject({ code: 'unavailable' })
-    down = false
-    expect(await call('task_finish', args)).toMatchObject({ ok: true })
-    expect(calls.filter((c) => c.path === t('files'))).toHaveLength(1)
-  })
-})
+  it("does not upload the same file again when the finish is repeated", async () => {
+    guard("accepting");
+    let down = true;
+    const { call, calls } = setup({
+      [t("accept")]: accepted(),
+      [t("files")]: { file_id: question },
+      [t("finish")]: () => (down ? new ApiError("unavailable", "x") : { state: "done" }),
+    });
+    await call("task_accept", { task_id: task });
+    const args = { task_id: task, outcome: "done", answer: "x", files: ["docs/guide.md"] };
+    expect(await call("task_finish", args)).toMatchObject({ code: "unavailable" });
+    down = false;
+    expect(await call("task_finish", args)).toMatchObject({ ok: true });
+    expect(calls.filter((c) => c.path === t("files"))).toHaveLength(1);
+  });
+});
 
-describe('CRM', () => {
-  it('marks what it returns as outside content', async () => {
-    const company = { id: question, name: 'Example Ltd', country: null, status: 'lead' }
-    const { call, calls } = setup({ '/crm/search?q=ex+am%26&limit=5': { companies: [company] }, [`/crm/companies/${question}`]: { ...company, threads: [] } })
-    expect(await call('crm_search', { query: 'ex am&', limit: 5 })).toEqual({ ok: true, outside_content: true, data: { companies: [company] } })
-    expect(await call('crm_get', { company_id: question })).toEqual({ ok: true, outside_content: true, data: { ...company, threads: [] } })
-    expect(calls).toHaveLength(2)
-  })
-})
+describe("CRM", () => {
+  it("marks what it returns as outside content", async () => {
+    const company = { id: question, name: "Example Ltd", country: null, status: "lead" };
+    const { call, calls } = setup({
+      "/crm/search?q=ex+am%26&limit=5": { companies: [company] },
+      [`/crm/companies/${question}`]: { ...company, threads: [] },
+    });
+    expect(await call("crm_search", { query: "ex am&", limit: 5 })).toEqual({
+      ok: true,
+      outside_content: true,
+      data: { companies: [company] },
+    });
+    expect(await call("crm_get", { company_id: question })).toEqual({
+      ok: true,
+      outside_content: true,
+      data: { ...company, threads: [] },
+    });
+    expect(calls).toHaveLength(2);
+  });
+});
 
-describe('project_search', () => {
+describe("project_search", () => {
   const search = async (args: unknown, read_roots: string[]) => {
-    guard('accepting')
-    const s = setup({ [t('accept')]: accepted({ kind: 'question', read_roots }) }, { platform: 'linux' })
-    await s.call('task_accept', { task_id: task })
-    return s.call('project_search', args)
-  }
-  it('exists only where Claude Code has no Glob and Grep', () => {
-    expect(setup({}, { platform: 'linux' }).tools.list().at(-1)).toMatchObject({ name: 'project_search', annotations: { readOnlyHint: true } })
-    expect(setup({}, { platform: 'win32' }).tools.list().map((x) => x.name)).not.toContain('project_search')
-  })
-  it('finds files by name and by content, only in the shared folders', async () => {
-    writeFileSync(join(project, 'docs', '.env.local'), 'the guide')
-    writeFileSync(join(project, 'docs', 'other.txt'), 'nothing')
-    expect(await search({ pattern: '**/*' }, ['docs'])).toEqual({ ok: true, files: ['docs/guide.md', 'docs/other.txt'], truncated: false })
-    expect(await search({ pattern: '*.md' }, ['.'])).toEqual({ ok: true, files: ['docs/guide.md', 'private/plan.md'], truncated: false })
-    expect(await search({ pattern: 'docs/*.{md,txt}', text: 'THE GUIDE' }, ['.'])).toMatchObject({ files: ['docs/guide.md'] })
-    expect(await search({ pattern: '**/*' }, [])).toMatchObject({ files: [] })
-  })
-  it.skipIf(process.platform === 'win32')('does not follow links', async () => {
-    symlinkSync(join(project, 'private'), join(project, 'docs', 'link'))
-    symlinkSync(join(project, 'private', 'plan.md'), join(project, 'docs', 'plan.md'))
-    expect(await search({ pattern: '**' }, ['docs'])).toMatchObject({ files: ['docs/guide.md'] })
-  })
-  it('refuses patterns that leave the project, and works only during a question', async () => {
-    expect(await search({ pattern: '../*' }, ['.'])).toMatchObject({ code: 'invalid' })
-    expect(await search({ pattern: '/etc/*' }, ['.'])).toMatchObject({ code: 'invalid' })
-    const { call } = setup({}, { platform: 'linux' })
-    expect(await call('project_search', { pattern: '*' })).toMatchObject({ code: 'no_question' })
-  })
-})
+    guard("accepting");
+    const s = setup({ [t("accept")]: accepted({ kind: "question", read_roots }) }, { platform: "linux" });
+    await s.call("task_accept", { task_id: task });
+    return s.call("project_search", args);
+  };
+  it("exists only where Claude Code has no Glob and Grep", () => {
+    expect(setup({}, { platform: "linux" }).tools.list().at(-1)).toMatchObject({
+      name: "project_search",
+      annotations: { readOnlyHint: true },
+    });
+    expect(
+      setup({}, { platform: "win32" })
+        .tools.list()
+        .map((x) => x.name),
+    ).not.toContain("project_search");
+  });
+  it("finds files by name and by content, only in the shared folders", async () => {
+    writeFileSync(join(project, "docs", ".env.local"), "the guide");
+    writeFileSync(join(project, "docs", "other.txt"), "nothing");
+    expect(await search({ pattern: "**/*" }, ["docs"])).toEqual({
+      ok: true,
+      files: ["docs/guide.md", "docs/other.txt"],
+      truncated: false,
+    });
+    expect(await search({ pattern: "*.md" }, ["."])).toEqual({
+      ok: true,
+      files: ["docs/guide.md", "private/plan.md"],
+      truncated: false,
+    });
+    expect(await search({ pattern: "docs/*.{md,txt}", text: "THE GUIDE" }, ["."])).toMatchObject({ files: ["docs/guide.md"] });
+    expect(await search({ pattern: "**/*" }, [])).toMatchObject({ files: [] });
+  });
+  it.skipIf(process.platform === "win32")("does not follow links", async () => {
+    symlinkSync(join(project, "private"), join(project, "docs", "link"));
+    symlinkSync(join(project, "private", "plan.md"), join(project, "docs", "plan.md"));
+    expect(await search({ pattern: "**" }, ["docs"])).toMatchObject({ files: ["docs/guide.md"] });
+  });
+  it("refuses patterns that leave the project, and works only during a question", async () => {
+    expect(await search({ pattern: "../*" }, ["."])).toMatchObject({ code: "invalid" });
+    expect(await search({ pattern: "/etc/*" }, ["."])).toMatchObject({ code: "invalid" });
+    const { call } = setup({}, { platform: "linux" });
+    expect(await call("project_search", { pattern: "*" })).toMatchObject({ code: "no_question" });
+  });
+});
