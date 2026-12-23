@@ -9,6 +9,8 @@ import type { Log } from "./log.ts";
 
 const READY_WAIT_MS = 5_000;
 const REGISTER_AGAIN_MS = 60_000;
+// Three heartbeats are exactly as long as a task is held for this window, so a lost one cannot wait for the next.
+const HEARTBEAT_AGAIN_MS = 5_000;
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 export function ulid(now = Date.now()): string {
@@ -97,16 +99,19 @@ export function createInstance(options: InstanceOptions) {
 
   async function run() {
     let answer = await register();
+    let lost = false;
     while (answer && !signal.aborted) {
-      await wait(answer.heartbeat_seconds * 1000);
+      await wait(lost ? HEARTBEAT_AGAIN_MS : answer.heartbeat_seconds * 1000);
       if (signal.aborted) return;
       try {
-        // A missed heartbeat is not repeated: the next one comes soon enough.
+        // Sent again from here, not by the client: the status is the one of that moment, never an old one.
+        lost = false;
         await api.post(paths.heartbeat(id), status(), null, { signal, retries: 0 });
       } catch (error) {
         if (!(error instanceof ApiError)) throw error;
         if (error.code !== "cancelled") log("heartbeat_failed", { code: error.code });
         if (isFinal(error)) return;
+        lost = error.code === "unavailable";
         if (error.code === "not_found") {
           registered = false;
           answer = await register();

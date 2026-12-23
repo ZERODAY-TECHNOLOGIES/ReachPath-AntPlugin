@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApiError } from "../../src/api.ts";
 import { Ulid } from "../../src/contract.ts";
-import { createInstance, identifyProject, ulid } from "../../src/instance.ts";
+import { createInstance, identifyProject, type InstanceOptions, ulid } from "../../src/instance.ts";
 
 let dir: string;
 beforeEach(() => {
@@ -48,7 +48,7 @@ const registered = {
   heartbeat_seconds: 30,
   min_plugin: "0.1.0",
 };
-function setup(post: (path: string, body: any) => Promise<unknown>) {
+function setup(post: (path: string, body: any) => Promise<unknown>, changed: Partial<InstanceOptions> = {}) {
   const calls: Array<{ path: string; body: any }> = [];
   const states: string[] = [];
   const controller = new AbortController();
@@ -72,6 +72,7 @@ function setup(post: (path: string, body: any) => Promise<unknown>) {
     timeScale: 0.001,
     signal: controller.signal,
     log: (event, fields) => logged.push(`${event} ${fields?.code ?? ""}`),
+    ...changed,
   });
   return { instance, calls, states, logged, stop: () => controller.abort() };
 }
@@ -107,6 +108,45 @@ describe("instance", () => {
     await until(() => attempts === 3);
     await s.instance.ready();
     s.stop();
+  });
+
+  it("sends a heartbeat that did not arrive again after five seconds, with the status of that moment", async () => {
+    let task = 0;
+    let beats = 0;
+    const sent: Array<{ at: number; task: string | null }> = [];
+    const s = setup(
+      async (path, body) => {
+        if (path === "/instances") return { ...registered, heartbeat_seconds: 60 };
+        sent.push({ at: Date.now(), task: body.active_task_id });
+        if (++beats === 2 || beats === 3) throw new ApiError("unavailable", "down");
+      },
+      { status: () => ({ active_task_id: `task ${++task}`, waiting_in_window: true, permission_mode: "plan" }), timeScale: 0.01 },
+    );
+    s.instance.start();
+    await until(() => sent.length >= 5);
+    s.stop();
+    const waits = sent.slice(1).map((one, i) => one.at - sent[i]!.at);
+    // 60 and 5 seconds, a hundred times faster. The first, the two after a failure, and the one after it went well.
+    expect(waits[0]).toBeGreaterThan(500);
+    expect(waits[1]).toBeLessThan(400);
+    expect(waits[2]).toBeLessThan(400);
+    expect(waits[3]).toBeGreaterThan(500);
+    expect(sent.map((one) => one.task)).toEqual(["task 1", "task 2", "task 3", "task 4", "task 5"]);
+  });
+
+  it("does not hurry after a heartbeat that ReachPath refused", async () => {
+    const s = setup(
+      async (path) => {
+        if (path === "/instances") return { ...registered, heartbeat_seconds: 60 };
+        throw new ApiError("slow_down", "slower");
+      },
+      { timeScale: 0.01 },
+    );
+    s.instance.start();
+    await until(() => s.calls.length === 2);
+    await new Promise((r) => setTimeout(r, 300));
+    s.stop();
+    expect(s.calls).toHaveLength(2);
   });
 
   it("logs a refused heartbeat by its code, and goes on", async () => {

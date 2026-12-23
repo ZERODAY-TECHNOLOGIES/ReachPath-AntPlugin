@@ -23899,7 +23899,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { setTimeout as delay3 } from "node:timers/promises";
-var READY_WAIT_MS = 5e3, REGISTER_AGAIN_MS = 6e4, CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+var READY_WAIT_MS = 5e3, REGISTER_AGAIN_MS = 6e4, HEARTBEAT_AGAIN_MS = 5e3, CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 function ulid3(now = Date.now()) {
   let time3 = "";
   for (let i = 0, rest = now; i < 10; i++, rest = Math.floor(rest / 32)) time3 = CROCKFORD[rest % 32] + time3;
@@ -23950,15 +23950,15 @@ function createInstance(options) {
     return null;
   }
   async function run() {
-    let answer = await register();
+    let answer = await register(), lost = !1;
     for (; answer && !signal.aborted; ) {
-      if (await wait(answer.heartbeat_seconds * 1e3), signal.aborted) return;
+      if (await wait(lost ? HEARTBEAT_AGAIN_MS : answer.heartbeat_seconds * 1e3), signal.aborted) return;
       try {
-        await api2.post(paths.heartbeat(id), status(), null, { signal, retries: 0 });
+        lost = !1, await api2.post(paths.heartbeat(id), status(), null, { signal, retries: 0 });
       } catch (error62) {
         if (!(error62 instanceof ApiError)) throw error62;
         if (error62.code !== "cancelled" && log2("heartbeat_failed", { code: error62.code }), isFinal(error62)) return;
-        error62.code === "not_found" && (registered = !1, answer = await register());
+        lost = error62.code === "unavailable", error62.code === "not_found" && (registered = !1, answer = await register());
       }
     }
   }
