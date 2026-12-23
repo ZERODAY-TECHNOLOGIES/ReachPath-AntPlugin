@@ -74,6 +74,7 @@ function setup(replies: Record<string, Reply>, options: Partial<Parameters<typeo
       upload: (p: string, f: FormData) => answer(p, f),
     } as any,
     ready: async () => {},
+    offers: async () => true,
     instanceId: "01JFABC0000000000000000001",
     mask: (text) => redact(text, ["the-computer-key"]),
     projectDir: project,
@@ -109,12 +110,16 @@ describe("the list of tools", () => {
       "task_release",
       "crm_search",
       "crm_get",
+      "project_tasks_list",
+      "project_task_get",
     ]);
     expect(list.filter((x) => x.annotations.readOnlyHint).map((x) => x.name)).toEqual([
       "tasks_list",
       "task_answers",
       "crm_search",
       "crm_get",
+      "project_tasks_list",
+      "project_task_get",
     ]);
     for (const tool of list) expect(tool.inputSchema).toMatchObject({ type: "object", additionalProperties: false });
     const finish = list.find((x) => x.name === "task_finish")!.inputSchema as any;
@@ -125,7 +130,7 @@ describe("the list of tools", () => {
 
   it("has no task tools in an old Claude Code, and says why", async () => {
     const { tools, call, calls } = setup({}, { supported: () => false });
-    expect(tools.list().map((x) => x.name)).toEqual(["tasks_list", "crm_search", "crm_get"]);
+    expect(tools.list().map((x) => x.name)).toEqual(["tasks_list", "crm_search", "crm_get", "project_tasks_list", "project_task_get"]);
     expect(await call("tasks_list")).toEqual({
       ok: false,
       code: "client_too_old",
@@ -156,6 +161,10 @@ describe("errors", () => {
     ["crm_search", { query: "x" }],
     ["crm_search", { query: "xx", limit: 21 }],
     ["crm_get", { company_id: "x" }],
+    ["project_tasks_list", { limit: 5 }],
+    ["project_task_get", {}],
+    ["project_task_get", { project_task_id: "../tasks" }],
+    ["project_task_get", { task_id: task }],
   ])("refuses wrong input for %s without a request", async (name, args) => {
     const { call, calls } = setup({});
     expect(await call(name as string, args)).toMatchObject({ code: "invalid" });
@@ -415,6 +424,43 @@ describe("a question whose limits are not on in this window, as after /clear", (
     expect(await call("task_answers", { task_id: task })).toMatchObject({ code: "invalid" });
     expect(tools.hearsAnswers(task)).toBe(false);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("tasks of projects", () => {
+  const list = "/projects/tasks?limit=50";
+  const missing = new ApiError("not_found", "Not found.");
+  it("come as outside content, from the documented addresses", async () => {
+    const { call, calls } = setup({ [list]: { today: "2026-12-23", total: 0, tasks: [] } });
+    expect(await call("project_tasks_list")).toEqual({
+      ok: true,
+      outside_content: true,
+      data: { today: "2026-12-23", total: 0, tasks: [] },
+    });
+    expect(calls).toEqual([{ path: list }]);
+  });
+  it("are said to be missing when ReachPath is older, and only then", async () => {
+    const asked: string[] = [];
+    const answers = { [list]: missing, [`/projects/tasks/${task}`]: missing };
+    const older = setup(answers, { offers: async (feature) => asked.push(feature) < 0 });
+    const said = { ok: false, code: "not_available", message: "This ReachPath does not show projects in Claude Code yet. Everything else works." };
+    expect(await older.call("project_tasks_list")).toEqual(said);
+    expect(await older.call("project_task_get", { project_task_id: task })).toEqual(said);
+    expect(asked).toEqual(["projects", "projects"]);
+    expect(await setup(answers).call("project_task_get", { project_task_id: task })).toEqual({ ok: false, code: "not_found", message: "Not found." });
+  });
+  it("do not hide another reason behind an older ReachPath", async () => {
+    const { call } = setup({ [list]: new ApiError("session_not_connected", "Confirm it.") }, { offers: async () => false });
+    expect(await call("project_tasks_list")).toMatchObject({ code: "session_not_connected" });
+  });
+  it("name the project of given work, after a task was accepted", async () => {
+    guard("accepting");
+    const from = { id: other, title: "Write\nit", from_outside: true, project: { id: other, name: "Demo" } };
+    const { call } = setup({ [t("accept")]: accepted({ project_task: from }) });
+    expect(await call("task_accept", { task_id: task })).toMatchObject({
+      text: "Please write it.",
+      project_task: { ...from, outside_content: true, title: "Write it" },
+    });
   });
 });
 

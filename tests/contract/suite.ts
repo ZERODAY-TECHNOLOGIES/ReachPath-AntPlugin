@@ -7,10 +7,13 @@ import {
   CompanyRecord as CompanyRecordSchema,
   CrmSearchResponse,
   type GrantLevel,
+  FEATURE_PROJECTS,
   HEADERS,
   LIMITS,
   type PermissionMode,
   type Person,
+  ProjectTaskRecord,
+  ProjectTasksResponse,
   QuestionResponse,
   type RegisterRequest,
   RegisterResponse,
@@ -21,7 +24,7 @@ import {
   UploadResponse,
   paths,
 } from "../../src/contract.ts";
-import type { ContractAdapter, ContractTarget, NewTask } from "./adapter.ts";
+import type { ContractAdapter, ContractTarget, NewProject, NewProjectTask, NewTask } from "./adapter.ts";
 import { Client, expectError, ulid } from "./client.ts";
 
 const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
@@ -1082,6 +1085,172 @@ export function contractSuite(name: string, open: () => Promise<ContractTarget>)
         await window.client.heartbeat(taskId, false);
         await window.client.finish(taskId);
         expect(await search(window, "q=kite")).toEqual(["Kite of both", "Kite of the owner"]);
+      });
+    });
+
+    // -----------------------------------------------------------------------
+
+    describe("tasks of projects", () => {
+      const project = async (window: Window, extra: Partial<NewProject> = {}) =>
+        (await adapter.createProject({ organizationId: window.organizationId, startedBy: window.owner.id, name: "Demo project", ...extra })).id;
+      const add = async (window: Window, projectId: string, title: string, extra: Partial<NewProjectTask> = {}) =>
+        (await adapter.createProjectTask({ projectId, title, responsibleId: window.owner.id, ...extra })).id;
+      const read = (window: Window, id: string) => window.client.call("GET", paths.projectTask(id));
+      const listed = async (window: Window, query = "") => {
+        const reply = await window.client.call("GET", `${paths.projectTasks()}${query}`);
+        expect(reply.status).toBe(200);
+        return ProjectTasksResponse.parse(reply.body);
+      };
+      const titles = async (window: Window) => (await listed(window)).tasks.map((task) => task.title);
+
+      it("announces them when a window registers", async () => {
+        const window = await openWindow();
+        const reply = await window.client.call("POST", paths.instances(), {
+          body: registration(window.client.instanceId ?? "", { project_ref: window.projectRef }),
+        });
+        expect(RegisterResponse.parse(reply.body).features).toContain(FEATURE_PROJECTS);
+      });
+
+      it("lists the owner's open tasks by due date, and only those", async () => {
+        const window = await openWindow();
+        const { person } = await colleague(window, "ask");
+        const open = await project(window);
+        const first = await add(window, open, "Without a date", { state: "doing", fromOutside: true });
+        const later = await add(window, open, "Later", { startsOn: "2031-01-06", dueOn: "2031-01-10", needs: [first] });
+        await add(window, open, "Sooner", { dueOn: "2031-01-03", state: "to_check", blockedReason: "No answer yet." });
+        await add(window, open, "Of a colleague", { responsibleId: person.id });
+        await add(window, open, "Finished", { state: "done" });
+        await add(window, open, "Dropped", { state: "dropped", stateReason: "Not needed." });
+        const paused = await project(window, { name: "Paused project", state: "on_hold" });
+        await add(window, paused, "In a paused project", { dueOn: "2031-01-20" });
+        for (const state of ["done", "cancelled"] as const) await add(window, await project(window, { state }), "In a closed project");
+
+        const { total, today, tasks } = await listed(window);
+        expect(tasks.map((task) => task.title)).toEqual(["Sooner", "Later", "In a paused project", "Without a date"]);
+        expect(total).toBe(4);
+        expect(Math.abs(Date.parse(today) - Date.now())).toBeLessThan(2 * 24 * 60 * 60 * 1000);
+        expect(tasks[0]).toMatchObject({ state: "to_check", is_blocked: true, waits_for: 0, from_outside: false });
+        expect(tasks[1]).toEqual({
+          id: later, title: "Later", state: "todo", starts_on: "2031-01-06", due_on: "2031-01-10", is_blocked: false, waits_for: 1,
+          from_outside: false, project: { id: open, name: "Demo project", state: "active" },
+        });
+        expect(tasks[2]?.project).toEqual({ id: paused, name: "Paused project", state: "on_hold" });
+        expect(tasks[3]).toMatchObject({ from_outside: true, due_on: null });
+
+        const two = await listed(window, "?limit=2");
+        expect([two.total, two.tasks.map((task) => task.title)]).toEqual([4, ["Sooner", "Later"]]);
+      });
+
+      it("refuses a query that is not in the contract", async () => {
+        const window = await openWindow();
+        for (const query of ["limit=0", "limit=101", "limit=x", "limit=1.5", "person=me"]) {
+          expectError(await window.client.call("GET", `${paths.projectTasks()}?${query}`), "invalid");
+        }
+      });
+
+      it("reads one with everything needed to work on it", async () => {
+        const window = await openWindow();
+        const projectId = await project(window, {
+          startsOn: "2030-12-02", deadline: "2031-02-05", brief: "# Brief\n\nWhat we want.", files: [{ path: "projects/demo/brief-notes.md", bytes: 12 }],
+        });
+        const before = await add(window, projectId, "Read it first", { state: "done" });
+        const id = await add(window, projectId, "Write the section", {
+          description: "- [ ] per key\n- [ ] per address", doneWhen: "Every point is answered.", state: "doing", workingDays: 5,
+          startsOn: "2031-01-06", dueOn: "2031-01-10", dueIsFixed: true, blockedReason: "No answer yet.", origin: "requirement", fromOutside: true,
+          stage: { name: "Offer", goal: "A complete offer.", doneWhen: "It was sent." }, needs: [before], files: [{ path: "projects/demo/spec.pdf", bytes: 4_821 }],
+        });
+        const reply = await read(window, id);
+        expect(reply.status).toBe(200);
+        const record = ProjectTaskRecord.parse(reply.body);
+        expect(record).toEqual({
+          id, title: "Write the section", state: "doing", state_reason: null, description: "- [ ] per key\n- [ ] per address",
+          done_when: "Every point is answered.", working_days: 5, starts_on: "2031-01-06", due_on: "2031-01-10", due_is_fixed: true,
+          blocked_reason: "No answer yet.", responsible: { id: window.owner.id, name: window.owner.name }, origin: "requirement", from_outside: true,
+          stage: { name: "Offer", goal: "A complete offer.", done_when: "It was sent." },
+          waits_for: [{ id: before, title: "Read it first", state: "done" }],
+          files: [
+            { id: expect.any(String), path: "projects/demo/spec.pdf", bytes: 4_821, is_of_task: true },
+            { id: expect.any(String), path: "projects/demo/brief-notes.md", bytes: 12, is_of_task: false },
+          ],
+          project: {
+            id: projectId, name: "Demo project", state: "active", began_from: "scratch", starts_on: "2030-12-02", deadline: "2031-02-05",
+            brief: { text: "# Brief\n\nWhat we want.", is_whole: true, from_outside: false },
+          },
+        });
+      });
+
+      it("reads any task of a project the owner sees, with nothing invented where nothing was written", async () => {
+        const window = await openWindow();
+        const id = await add(window, await project(window, { state: "done" }), "Of nobody", { responsibleId: undefined, state: "dropped", stateReason: "Not needed." } as object);
+        const record = ProjectTaskRecord.parse((await read(window, id)).body);
+        expect(record).toMatchObject({
+          state: "dropped", state_reason: "Not needed.", description: null, done_when: null, working_days: null, starts_on: null, due_on: null,
+          due_is_fixed: false, blocked_reason: null, responsible: null, waits_for: [], files: [],
+          project: { state: "done", starts_on: null, deadline: null, brief: null },
+        });
+      });
+
+      it("sends the start of a long brief, and says so", async () => {
+        const window = await openWindow();
+        const id = await add(window, await project(window, { brief: "b".repeat(LIMITS.projectTextChars + 5) }), "Any");
+        const { brief } = ProjectTaskRecord.parse((await read(window, id)).body).project;
+        expect(brief).toEqual({ text: "b".repeat(LIMITS.projectTextChars), is_whole: false, from_outside: false });
+      });
+
+      it.each(["another organization", "the same organization"])("answers for a draft from %s as if it did not exist", async (where) => {
+        const mine = await openWindow();
+        const theirs = await openWindow(where === "the same organization" ? { organizationId: mine.organizationId } : {});
+        const draft = await add(theirs, await project(theirs, { state: "draft" }), "Hidden harbor", { responsibleId: theirs.owner.id });
+        const absent = await read(mine, ulid());
+        expectError(absent, "not_found");
+        const hidden = await read(mine, draft);
+        expect([hidden.status, hidden.body]).toEqual([absent.status, absent.body]);
+        expect(await titles(mine)).toEqual([]);
+        if (where === "another organization") {
+          const open = await add(theirs, await project(theirs), "Of another organization");
+          expect((await read(mine, open)).body).toEqual(absent.body);
+        }
+        expectError(await read(mine, "not-an-id"), "not_found");
+      });
+
+      it("shows the owner's draft only in a window nobody else can use", async () => {
+        const window = await openWindow();
+        const id = await add(window, await project(window, { state: "draft" }), "My idea", { dueOn: "2031-01-03" });
+        await add(window, await project(window), "Of everybody");
+        expect(await titles(window)).toEqual(["My idea", "Of everybody"]);
+        expect(ProjectTaskRecord.parse((await read(window, id)).body).project.state).toBe("draft");
+
+        const { person, grantId } = await colleague(window, "ask");
+        expect(await titles(window)).toEqual(["Of everybody"]);
+        expectError(await read(window, id), "not_found");
+
+        const question = await running(window, { requestedBy: person.id, kind: "question" });
+        expect(await titles(window)).toEqual(["Of everybody"]);
+        // Access that ended does not end what is already being answered.
+        await adapter.revokeGrant(grantId);
+        expectError(await read(window, id), "not_found");
+        await window.client.call("POST", paths.release(question), { body: { reason: "" } });
+        expect(await titles(window)).toEqual(["My idea", "Of everybody"]);
+      });
+
+      it("needs a connected window and a key that works", async () => {
+        const window = await openWindow({ state: "pending_owner" });
+        const id = await add(window, await project(window), "Any");
+        const requests = [paths.projectTasks(), paths.projectTask(id)];
+        for (const path of requests) expectError(await window.client.call("GET", path), "session_not_connected");
+        await adapter.setSessionState(window.sessionId, "connected");
+        for (const path of requests) expect((await window.client.call("GET", path)).status).toBe(200);
+        await adapter.revokeComputer(window.computerId);
+        for (const path of requests) expectError(await window.client.call("GET", path), "key_invalid");
+      });
+
+      it("only reads", async () => {
+        const window = await openWindow();
+        const path = paths.projectTask(await add(window, await project(window), "Any"));
+        for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+          expect((await window.client.call(method, path, { body: { state: "done" } })).status).toBeGreaterThanOrEqual(400);
+        }
+        expect(ProjectTaskRecord.parse((await window.client.call("GET", path)).body).state).toBe("todo");
       });
     });
   });

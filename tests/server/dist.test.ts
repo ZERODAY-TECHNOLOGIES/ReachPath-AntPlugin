@@ -30,7 +30,16 @@ describe("dist", () => {
 
   it("has a server that starts and answers", async () => {
     const window = await start({ file: `${root}dist/server.mjs`, folder });
-    expect((await window.client.listTools()).tools.length).toBeGreaterThanOrEqual(9);
+    const tools = (await window.client.listTools()).tools.map(({ name }) => name);
+    expect(tools).toEqual(expect.arrayContaining(["tasks_list", "task_accept", "crm_get", "project_tasks_list", "project_task_get"]));
+    // What the commands tell Claude to call is there.
+    for (const skill of ["tasks", "stop", "projects"]) {
+      const text = readFileSync(`${root}skills/${skill}/SKILL.md`, "utf8");
+      expect(text, skill).toMatch(/^---\r?\nname: \w+\r?\n[^]*\ndisable-model-invocation: true\r?\n/);
+      const named = [...text.matchAll(/`((?:tasks?|crm|project)_[a-z_]+)`/g)].map((match) => match[1]);
+      expect(named.length, skill).toBeGreaterThan(0);
+      for (const name of named) expect(tools, skill).toContain(name);
+    }
     // Either answer is right: which one depends on whether this build has an address.
     expect(await window.call("task_accept", { task_id: "not-an-id" })).toMatchObject({ code: expect.stringMatching(/^(not_configured|invalid)$/) });
     await window.close();

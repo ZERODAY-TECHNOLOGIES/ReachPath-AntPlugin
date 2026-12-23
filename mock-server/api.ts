@@ -13,6 +13,7 @@ import {
   LIMITS,
   PluginVersion,
   ProgressRequest,
+  ProjectTasksQuery,
   QuestionRequest,
   RegisterRequest,
   ReleaseRequest,
@@ -120,6 +121,20 @@ export class Api {
     this.route("GET", "/crm/companies/:id", (context, [id]) => {
       return { status: 200, body: reachpath.company(this.connected(context), knownId(id)) };
     });
+    this.route("GET", "/projects/tasks", (context) => {
+      this.requireProjects();
+      const instance = this.connected(context);
+      return { status: 200, body: reachpath.listProjectTasks(instance, parse(ProjectTasksQuery, Object.fromEntries(context.query))) };
+    });
+    this.route("GET", "/projects/tasks/:id", (context, [id]) => {
+      this.requireProjects();
+      return { status: 200, body: reachpath.projectTask(this.connected(context), knownId(id)) };
+    });
+  }
+
+  /** An older ReachPath does not know these addresses. */
+  private requireProjects(): void {
+    if (!this.reachpath.hasProjects) throw new ApiError("not_found");
   }
 
   private route(method: string, path: string, handler: Handler, maxBody: number = LIMITS.jsonBodyBytes): void {

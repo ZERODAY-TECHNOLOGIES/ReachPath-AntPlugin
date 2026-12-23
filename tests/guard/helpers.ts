@@ -13,6 +13,8 @@ export const PLUGIN_TOOLS = [
   "tasks_list", "task_accept", "task_progress", "task_ask", "task_answers", "task_finish", "task_release",
   "crm_search", "crm_get", "project_search",
 ];
+/** Read for the people the window works for, so refused while the server cannot tell who they are. */
+export const PROJECT_READS = ["project_tasks_list", "project_task_get"];
 
 export interface Call {
   tool: string;

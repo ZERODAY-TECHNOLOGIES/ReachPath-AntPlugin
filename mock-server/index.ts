@@ -47,6 +47,11 @@ export class Control extends ReachPath {
   setMinPlugin(version: string): void {
     this.minPlugin = version;
   }
+
+  /** False: a ReachPath from before projects, which neither announces nor knows them. */
+  setProjects(on: boolean): void {
+    this.hasProjects = on;
+  }
 }
 
 export interface MockServer {

@@ -47,6 +47,39 @@ export interface NewCompany {
   threads?: Array<{ subject: string; visibleTo?: Visibility }>;
 }
 
+export interface NewProject {
+  organizationId: string;
+  startedBy: string;
+  name: string;
+  /** `draft` is only of the person who began it. Defaults to `active`. */
+  state?: "draft" | "active" | "on_hold" | "done" | "cancelled";
+  startsOn?: string;
+  deadline?: string;
+  brief?: string;
+  files?: Array<{ path: string; bytes: number }>;
+}
+
+export interface NewProjectTask {
+  projectId: string;
+  title: string;
+  responsibleId?: string;
+  state?: "todo" | "doing" | "to_check" | "done" | "dropped";
+  stateReason?: string;
+  description?: string;
+  doneWhen?: string;
+  workingDays?: number;
+  startsOn?: string;
+  dueOn?: string;
+  dueIsFixed?: boolean;
+  blockedReason?: string;
+  origin?: "person" | "brief" | "requirement" | "role";
+  fromOutside?: boolean;
+  stage?: { name: string; goal?: string; doneWhen?: string };
+  /** The tasks that come before it. */
+  needs?: string[];
+  files?: Array<{ path: string; bytes: number }>;
+}
+
 /**
  * What the contract suite needs in order to prepare data and to play the
  * people who work in ReachPath. The mock's `control` already has this shape;
@@ -77,6 +110,9 @@ export interface ContractAdapter {
   getTask(taskId: string): Awaitable<TaskView>;
 
   createCompany(input: NewCompany): Awaitable<{ id: string }>;
+
+  createProject(input: NewProject): Awaitable<{ id: string }>;
+  createProjectTask(input: NewProjectTask): Awaitable<{ id: string }>;
 
   /** Moves the server's clock forward. Without it, the tests about time are skipped. */
   advanceClock?(seconds: number): Awaitable<void>;

@@ -22,8 +22,13 @@ export interface ToolCall {
 export const OWN_PREFIX = "mcp__plugin_reachpath_reachpath__";
 const OWN_TOOLS = new Set([
   "tasks_list", "task_accept", "task_progress", "task_ask", "task_answers", "task_finish", "task_release",
-  "crm_search", "crm_get", "project_search",
+  "crm_search", "crm_get", "project_search", "project_tasks_list", "project_task_get",
 ]);
+
+/** The server answers these for the people the window works for at that moment. */
+const PROJECT_READS = new Set(["project_tasks_list", "project_task_get"]);
+
+export const readsProjects = (call: ToolCall): boolean => call.own !== null && PROJECT_READS.has(call.own);
 
 export function parseHook(text: string, event: string): HookInput {
   const value: unknown = JSON.parse(text);

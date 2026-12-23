@@ -43,6 +43,21 @@ export async function start(options: Options) {
   const owner = server.control.createPerson({ organizationId, name: "Robin" });
   const colleague = server.control.createPerson({ organizationId, name: "Sam" });
   const { key } = server.control.createComputer({ personId: owner.id });
+  const project = server.control.createProject({
+    organizationId,
+    startedBy: owner.id,
+    name: "Demo project",
+    brief: "Everything here is made up. A short guide for people who start with the plugin.",
+  });
+  const outline = server.control.createProjectTask({ projectId: project.id, title: "Write the outline", responsibleId: owner.id, state: "doing" });
+  server.control.createProjectTask({
+    projectId: project.id,
+    title: "Write the first page",
+    responsibleId: owner.id,
+    description: "- [ ] what it is for\n- [ ] how to start",
+    doneWhen: "Somebody new can start with it alone.",
+    needs: [outline.id],
+  });
   return {
     info: {
       url: server.url,

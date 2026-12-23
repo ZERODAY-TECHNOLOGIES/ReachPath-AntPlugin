@@ -18,6 +18,7 @@ The plugin talks only to ReachPath, over HTTPS, at an address fixed when the plu
 | A task ends | the outcome and the answer, or the reason it was given back |
 | Files are handed over | their contents, their names without folders, and a checksum |
 | You or Claude look something up in the CRM | the search text and the number of results wanted, or the id of the company |
+| You or Claude read your project tasks | the number of tasks wanted, or the id of the task |
 
 Every request also carries the computer key, the version of the plugin, and a random number for this run of the window. Requests that change something carry one more random number, so that a repeated request is not counted twice. As with any connection, ReachPath can see the network address it comes from.
 

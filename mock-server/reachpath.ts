@@ -8,12 +8,16 @@ import {
   type CrmSearchQuery,
   type EventData,
   type EventName,
+  FEATURE_PROJECTS,
   type FinishRequest,
   type GrantLevel,
   type HeartbeatRequest,
   LIMITS,
   type PermissionMode,
   type Person,
+  type ProjectTaskRecord,
+  type ProjectTasksQuery,
+  type ProjectTasksResponse,
   type RegisterRequest,
   type RegisterResponse,
   type SessionState,
@@ -104,6 +108,68 @@ interface Task {
   progress: string[];
   questions: Array<{ id: string; text: string; answer: Answer | null }>;
   uploads: Map<string, { name: string; size: number; sha256: string }>;
+  projectTask: ProjectTask | null;
+}
+
+interface LinkedFile {
+  id: string;
+  path: string;
+  bytes: number;
+  visibleTo: Visibility;
+}
+
+interface Project {
+  id: string;
+  organizationId: string;
+  startedBy: PersonRow;
+  /** Until then it is only of the person who began it. */
+  opened: boolean;
+  about: Omit<ProjectTaskRecord["project"], "id">;
+  files: LinkedFile[];
+}
+
+interface ProjectTask {
+  id: string;
+  project: Project;
+  responsible: PersonRow | null;
+  needs: ProjectTask[];
+  files: LinkedFile[];
+  about: Omit<ProjectTaskRecord, "id" | "responsible" | "waits_for" | "files" | "project">;
+}
+
+export interface NewProject {
+  organizationId: string;
+  startedBy: string;
+  name: string;
+  /** `draft` is only of the person who began it. Defaults to `active`. */
+  state?: string;
+  beganFrom?: string;
+  startsOn?: string | null;
+  deadline?: string | null;
+  brief?: string | null;
+  briefFromOutside?: boolean;
+  files?: Array<{ path: string; bytes: number; visibleTo?: Visibility }>;
+}
+
+export interface NewProjectTask {
+  projectId: string;
+  title: string;
+  responsibleId?: string | null;
+  state?: string;
+  stateReason?: string | null;
+  description?: string | null;
+  doneWhen?: string | null;
+  workingDays?: number | null;
+  startsOn?: string | null;
+  dueOn?: string | null;
+  dueIsFixed?: boolean;
+  blockedReason?: string | null;
+  origin?: string;
+  fromOutside?: boolean;
+  stage?: { name: string; goal?: string | null; doneWhen?: string | null };
+  /** The tasks that come before it. */
+  needs?: string[];
+  files?: Array<{ path: string; bytes: number; visibleTo?: Visibility }>;
 }
 
 interface Company {
@@ -146,6 +212,8 @@ const sees = (visibleTo: Visibility, person: PersonRow): boolean =>
  */
 export class ReachPath {
   minPlugin = "0.1.0";
+  /** False makes it a ReachPath from before projects. */
+  hasProjects = true;
   readonly listeners = new Set<Listener>();
   private clockOffset = 0;
   private lastEventId = 0;
@@ -156,6 +224,8 @@ export class ReachPath {
   private readonly instances = new Map<string, Instance>();
   private readonly tasks = new Map<string, Task>();
   private readonly companies = new Map<string, Company>();
+  private readonly projects = new Map<string, Project>();
+  private readonly projectTasks = new Map<string, ProjectTask>();
 
   // ----- time ---------------------------------------------------------------
 
@@ -240,6 +310,7 @@ export class ReachPath {
       session_name: session.name,
       heartbeat_seconds: TIMING.heartbeatSeconds,
       min_plugin: this.minPlugin,
+      ...(this.hasProjects ? { features: [FEATURE_PROJECTS] } : {}),
     };
   }
 
@@ -335,6 +406,8 @@ export class ReachPath {
   }
 
   private accepted(task: Task): AcceptResponse {
+    const from = task.projectTask;
+    const isShown = this.hasProjects && from !== null && this.mayReadProject(task.session, from.project);
     return {
       id: task.id,
       kind: task.kind,
@@ -347,6 +420,16 @@ export class ReachPath {
       read_roots: task.session.readRoots,
       lease_seconds: TIMING.leaseSeconds,
       expires_at: new Date(task.expiresAt).toISOString(),
+      ...(isShown
+        ? {
+            project_task: {
+              id: from.id,
+              title: from.about.title,
+              from_outside: from.about.from_outside,
+              project: { id: from.project.id, name: from.project.about.name },
+            },
+          }
+        : {}),
     };
   }
 
@@ -488,6 +571,80 @@ export class ReachPath {
     };
   }
 
+  // ----- projects -----------------------------------------------------------
+
+  /** Whether anybody but the owner may use this window now, or asked for what runs in it. */
+  private isShared(session: Session): boolean {
+    const now = this.now();
+    return (
+      session.grants.some((grant) => !grant.revoked && grant.expiresAt > now) ||
+      this.readers(session).some((reader) => reader !== session.computer.owner)
+    );
+  }
+
+  /** What only the owner sees stays out of a window that somebody else can ask: the conversation remembers it. */
+  private mayReadProject(session: Session, project: Project): boolean {
+    return (
+      this.readers(session).every(
+        (reader) => reader.organizationId === project.organizationId && (project.opened || project.startedBy === reader),
+      ) && (project.opened || !this.isShared(session))
+    );
+  }
+
+  private filesFor(session: Session, files: LinkedFile[], isOfTask: boolean): ProjectTaskRecord["files"] {
+    const readers = this.readers(session);
+    const isShared = this.isShared(session);
+    return files
+      .filter((file) => readers.every((reader) => sees(file.visibleTo, reader)) && (file.visibleTo === "organization" || !isShared))
+      .map(({ id, path, bytes }) => ({ id, path, bytes, is_of_task: isOfTask }));
+  }
+
+  listProjectTasks(instance: Instance, query: ProjectTasksQuery): ProjectTasksResponse {
+    const { session } = instance;
+    const open = [...this.projectTasks.values()]
+      .filter(
+        (task) =>
+          task.responsible === session.computer.owner &&
+          !isOver(task.about.state) &&
+          !["done", "cancelled"].includes(task.project.about.state) &&
+          this.mayReadProject(session, task.project),
+      )
+      .sort((a, b) => compare(a.about.due_on ?? "9999", b.about.due_on ?? "9999") || compare(a.id, b.id));
+    return {
+      today: new Date(this.now()).toISOString().slice(0, 10),
+      total: open.length,
+      tasks: open.slice(0, query.limit).map(({ id, about, needs, project }) => ({
+        id,
+        title: about.title,
+        state: about.state,
+        starts_on: about.starts_on,
+        due_on: about.due_on,
+        is_blocked: about.blocked_reason !== null,
+        waits_for: needs.filter((task) => !isOver(task.about.state)).length,
+        from_outside: about.from_outside,
+        project: { id: project.id, name: project.about.name, state: project.about.state },
+      })),
+    };
+  }
+
+  projectTask(instance: Instance, projectTaskId: string): ProjectTaskRecord {
+    const { session } = instance;
+    const task = this.projectTasks.get(projectTaskId);
+    if (!task || !this.mayReadProject(session, task.project)) throw new ApiError("not_found");
+    const { project } = task;
+    return {
+      id: task.id,
+      ...task.about,
+      responsible: task.responsible && publicPerson(task.responsible),
+      waits_for: task.needs.map(({ id, about }) => ({ id, title: about.title, state: about.state })),
+      files: [...this.filesFor(session, task.files, true), ...this.filesFor(session, project.files, false)].slice(
+        0,
+        LIMITS.projectTaskFiles,
+      ),
+      project: { id: project.id, ...project.about },
+    };
+  }
+
   // ----- events -------------------------------------------------------------
 
   private publish<Name extends EventName>(session: Session, name: Name, data: EventData<Name>): void {
@@ -604,6 +761,7 @@ export class ReachPath {
     tainted?: boolean;
     typedByPerson?: boolean;
     expiresInSeconds?: number;
+    projectTaskId?: string;
   }): { id: string; state: TaskState } {
     const session = find(this.sessions, input.sessionId, "session");
     const requestedBy = find(this.people, input.requestedBy, "person");
@@ -649,6 +807,7 @@ export class ReachPath {
       progress: [],
       questions: [],
       uploads: new Map(),
+      projectTask: input.projectTaskId === undefined ? null : find(this.projectTasks, input.projectTaskId, "project task"),
     };
     this.tasks.set(task.id, task);
     this.move(task, typed && !tainted && allowedByLevel ? "queue" : "hold");
@@ -720,6 +879,76 @@ export class ReachPath {
     return { id };
   }
 
+  createProject(input: NewProject): { id: string } {
+    const startedBy = find(this.people, input.startedBy, "person");
+    if (startedBy.organizationId !== input.organizationId) throw new Error("not in the same organization");
+    const id = this.newId();
+    const state = input.state ?? "active";
+    const brief = input.brief ?? null;
+    this.projects.set(id, {
+      id,
+      organizationId: input.organizationId,
+      startedBy,
+      opened: state !== "draft",
+      about: {
+        name: input.name,
+        state,
+        began_from: input.beganFrom ?? "scratch",
+        starts_on: input.startsOn ?? null,
+        deadline: input.deadline ?? null,
+        brief:
+          brief === null
+            ? null
+            : {
+                text: brief.slice(0, LIMITS.projectTextChars),
+                is_whole: brief.length <= LIMITS.projectTextChars,
+                from_outside: input.briefFromOutside ?? false,
+              },
+      },
+      files: this.linked(input.files),
+    });
+    return { id };
+  }
+
+  createProjectTask(input: NewProjectTask): { id: string } {
+    const project = find(this.projects, input.projectId, "project");
+    const id = this.newId();
+    this.projectTasks.set(id, {
+      id,
+      project,
+      responsible: input.responsibleId ? find(this.people, input.responsibleId, "person") : null,
+      needs: (input.needs ?? []).map((before) => find(this.projectTasks, before, "project task")),
+      files: this.linked(input.files),
+      about: {
+        title: input.title,
+        state: input.state ?? "todo",
+        state_reason: input.stateReason ?? null,
+        description: input.description ?? null,
+        done_when: input.doneWhen ?? null,
+        working_days: input.workingDays ?? null,
+        starts_on: input.startsOn ?? null,
+        due_on: input.dueOn ?? null,
+        due_is_fixed: input.dueIsFixed ?? false,
+        blocked_reason: input.blockedReason ?? null,
+        origin: input.origin ?? "person",
+        from_outside: input.fromOutside ?? false,
+        stage: { name: input.stage?.name ?? "Demo stage", goal: input.stage?.goal ?? null, done_when: input.stage?.doneWhen ?? null },
+      },
+    });
+    return { id };
+  }
+
+  /** Opening a draft shows it to everybody; nothing makes it a draft again. */
+  setProjectState(projectId: string, state: string): void {
+    const project = find(this.projects, projectId, "project");
+    if (project.about.state === "draft" && state === "active") project.opened = true;
+    project.about.state = state;
+  }
+
+  private linked(files: NewProject["files"] = []): LinkedFile[] {
+    return files.map(({ path, bytes, visibleTo }) => ({ id: this.newId(), path, bytes, visibleTo: visibleTo ?? "organization" }));
+  }
+
   getTask(taskId: string) {
     this.tick();
     const task = find(this.tasks, taskId, "task");
@@ -762,6 +991,10 @@ export class ReachPath {
 function canRead(company: Company, readers: PersonRow[]): boolean {
   return readers.every((reader) => reader.organizationId === company.organizationId && sees(company.visibleTo, reader));
 }
+
+const isOver = (state: string): boolean => state === "done" || state === "dropped";
+
+const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 const publicPerson = ({ id, name }: PersonRow): Person => ({ id, name });
 

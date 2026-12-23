@@ -23,11 +23,15 @@ const methods = [
   "answerQuestion",
   "getTask",
   "createCompany",
+  "createProject",
+  "createProjectTask",
+  "setProjectState",
   "advanceClock",
   "forceError",
   "clearErrors",
   "dropConnections",
   "setMinPlugin",
+  "setProjects",
 ] as const satisfies ReadonlyArray<keyof Control>;
 
 export interface ControlServer {

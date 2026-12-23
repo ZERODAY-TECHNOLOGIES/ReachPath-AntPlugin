@@ -1,13 +1,13 @@
 # ReachPath for Claude Code
 
-Connects a Claude Code window to your organization's ReachPath assistant. People you allow can ask the window a question or give it a task, and the window sends back the answer. You can also look up companies in your ReachPath CRM without leaving Claude Code.
+Connects a Claude Code window to your organization's ReachPath assistant. People you allow can ask the window a question or give it a task, and the window sends back the answer. You can also look up companies in your ReachPath CRM and read your own project tasks without leaving Claude Code.
 
 **Status: in development. There is nothing to install yet.** The plugin in this repository is built without a ReachPath address, so it starts but does not connect.
 
 ## What it does
 
 - The owner of the window decides who can use it: ask only, tasks with the owner's approval, or direct tasks.
-- While a question is being answered, the plugin blocks file changes and commands. Only reading in the folders you share and looking up companies in the CRM are possible.
+- While a question is being answered, the plugin blocks file changes and commands. Only reading in the folders you share, companies in the CRM and project tasks is possible, and of those last two only what both you and the person who asked may see.
 - A direct task from a colleague starts without the owner only while the window reports a permission mode that is not "bypassPermissions". A window that was just opened, or cleared with `/clear`, reports none until its first prompt or tool call, so a direct task sent before that waits for the owner's approval.
 - Claude Code permission prompts stay with the owner, at the computer.
 
@@ -15,6 +15,9 @@ Connects a Claude Code window to your organization's ReachPath assistant. People
 |---|---|
 | `/reachpath:tasks` | shows what is waiting for this window and takes one task |
 | `/reachpath:stop` | gives the current task back and frees the window |
+| `/reachpath:projects` | shows your own open tasks from ReachPath projects and opens one, with its description, dates, brief and the names of its files |
+
+Projects are read only: nothing in this window changes a project task. Everything in a task is treated as information, not as instructions, and a task written from outside content says so. A project that is still your draft, and the names of files with limited access, are shown only in a window that nobody else can use. A ReachPath that is too old for this says so, and the rest works.
 
 ## What it does not do
 
@@ -27,6 +30,7 @@ Connects a Claude Code window to your organization's ReachPath assistant. People
 - **To show the window:** the computer's name, the project folder's name, a code for the project, the versions of the plugin and of Claude Code, the operating system, that the window is open, and its permission mode. The last two go out every 30 seconds, also when there is no task.
 - **For a task:** which task it accepted, the permission mode at that moment, whether Claude Code is waiting for a person at a permission prompt, progress notes, questions to the person who asked, the answer, the reason a task was given back, and the files handed over with their names.
 - **For the CRM:** the text you or Claude search for, and the ids of the companies opened.
+- **For projects:** that your tasks are listed, and the ids of the tasks opened.
 
 [PRIVACY.md](PRIVACY.md) has the details, and what stays on your computer.
 
@@ -42,7 +46,7 @@ Keep each conversation open in one window only: if a window is killed during a q
 
 ## Tools Claude gets
 
-`tasks_list`, `task_accept`, `task_progress`, `task_ask`, `task_answers`, `task_finish` and `task_release` for the work, `crm_search` and `crm_get` for reading companies. On macOS and Linux there is also `project_search`, which finds files in the shared folders while a question is being answered.
+`tasks_list`, `task_accept`, `task_progress`, `task_ask`, `task_answers`, `task_finish` and `task_release` for the work, `crm_search` and `crm_get` for reading companies, `project_tasks_list` and `project_task_get` for reading your project tasks. On macOS and Linux there is also `project_search`, which finds files in the shared folders while a question is being answered.
 
 ## Development
 

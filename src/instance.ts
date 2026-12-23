@@ -61,6 +61,7 @@ export type Instance = ReturnType<typeof createInstance>;
 export function createInstance(options: InstanceOptions) {
   const { id, api, details, status, onState, timeScale, signal, log } = options;
   let registered = false;
+  let features: string[] = [];
   let lastError: ApiError | null = null;
   let waiting: Array<() => void> = [];
 
@@ -80,6 +81,7 @@ export function createInstance(options: InstanceOptions) {
           { signal },
         );
         registered = true;
+        features = answer.features ?? [];
         lastError = null;
         log("registered", { instance_id: id, state: answer.session_state });
         onState(answer.session_state);
@@ -120,14 +122,21 @@ export function createInstance(options: InstanceOptions) {
     }
   }
 
+  /** Asks for the state of the window again. The answer goes to `onState`. */
+  async function refresh() {
+    if (registered) await register();
+  }
+
   return {
     id,
     start() {
       void run();
     },
-    /** Asks for the state of the window again. The answer goes to `onState`. */
-    async refresh() {
-      if (registered) await register();
+    refresh,
+    /** ReachPath may have been updated since this window registered, so a no is asked for once more. */
+    async offers(feature: string): Promise<boolean> {
+      if (!features.includes(feature)) await Promise.race([refresh(), delay(READY_WAIT_MS, undefined, { ref: false })]);
+      return features.includes(feature);
     },
     /** Resolves when the window is registered. Rejects when that is not possible right now. */
     async ready(): Promise<void> {

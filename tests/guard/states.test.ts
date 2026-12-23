@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { OTHER, PLUGIN_TOOLS, PREFIX, QUESTION_REASON, TASK, Window, tool, type Call } from "./helpers.ts";
+import { OTHER, PLUGIN_TOOLS, PREFIX, PROJECT_READS, QUESTION_REASON, TASK, Window, tool, type Call } from "./helpers.ts";
 
 let w: Window;
 beforeEach(() => {
@@ -52,9 +52,37 @@ describe("accepting", () => {
     expect(w.refusal(tool("task_accept", { task_id: TASK }))).toBeNull();
     expect(w.stateName()).toBe("accepting");
   });
+  it.each(PROJECT_READS)("refuses %s, because nobody knows yet for whom it reads", (name) => {
+    expect(w.refusal(tool(name))).toMatch(/being accepted/);
+    expect(w.stateName()).toBe("accepting");
+  });
   it("refuses another task", () => {
     expect(w.refusal(tool("task_accept", { task_id: OTHER }))).toContain(TASK);
     expect(w.read()).toMatchObject({ state: { task_id: TASK } });
+  });
+});
+
+describe("reading from projects", () => {
+  it.each(PROJECT_READS)("goes on to Claude Code's own rules without a file, in a task and in a question: %s", (name) => {
+    expect(w.pre(tool(name))).toEqual({ code: 0, stdout: "", stderr: "" });
+    for (const state of ["task", "question"] as const) {
+      w.put({ state });
+      expect(w.pre(tool(name)), state).toEqual({ code: 0, stdout: "", stderr: "" });
+      expect(w.stateName()).toBe(state);
+    }
+  });
+  it.each(PROJECT_READS)("is refused once the question was handed over, until its turn ends: %s", (name) => {
+    w.put({ state: "closing" });
+    expect(w.refusal(tool(name))).toMatch(/this turn/);
+    expect(w.refusal({ ...tool(name), extra: { agent_id: "a1", agent_type: "Explore" } })).toMatch(/this turn/);
+  });
+  it.each(PROJECT_READS)("is refused in a question when another server borrows the name: %s", (name) => {
+    w.put({ state: "question" });
+    expect(w.refusal({ ...tool(name), extra: { mcp_server: { name: "plugin:reachpath:reachpath", source: "user" } } })).not.toBeNull();
+  });
+  it.each(PROJECT_READS)("is refused while the state cannot be read: %s", (name) => {
+    w.putRaw("{");
+    expect(w.refusal(tool(name))).toMatch(/cannot be read/);
   });
 });
 

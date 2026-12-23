@@ -33,6 +33,14 @@ export const LIMITS = {
   crmResultsMin: 1,
   crmResultsMax: 20,
   crmResultsDefault: 10,
+  projectTasksMin: 1,
+  projectTasksMax: 100,
+  projectTasksDefault: 50,
+  projectTaskFiles: 100,
+  /** Each of the description, "done when" and the brief. */
+  projectTextChars: 20_000,
+  /** What a stage says about itself, and the reasons people write. */
+  projectShortTextChars: 2_000,
 } as const;
 
 export const TIMING = {
@@ -78,6 +86,8 @@ export const paths = {
   release: (taskId: string) => `/tasks/${segment(taskId)}/release`,
   crmSearch: () => "/crm/search",
   crmCompany: (companyId: string) => `/crm/companies/${segment(companyId)}`,
+  projectTasks: () => "/projects/tasks",
+  projectTask: (projectTaskId: string) => `/projects/tasks/${segment(projectTaskId)}`,
 } as const;
 
 /**
@@ -182,6 +192,9 @@ export const RegisterRequest = z.strictObject({
 });
 export type RegisterRequest = z.infer<typeof RegisterRequest>;
 
+/** What a server can do beyond the first form of this contract. Names a plugin does not know are ignored. */
+export const FEATURE_PROJECTS = "projects";
+
 /** `200` */
 export const RegisterResponse = z.object({
   session_id: Ulid,
@@ -189,6 +202,8 @@ export const RegisterResponse = z.object({
   session_name: z.string(),
   heartbeat_seconds: z.number().int().positive(),
   min_plugin: PluginVersion,
+  /** Missing on older servers. A wrong form counts as missing, so that it never keeps a window out. */
+  features: z.array(z.string()).optional().catch(undefined),
 });
 export type RegisterResponse = z.infer<typeof RegisterResponse>;
 
@@ -234,6 +249,18 @@ export const AcceptRequest = z.strictObject({
 });
 export type AcceptRequest = z.infer<typeof AcceptRequest>;
 
+/**
+ * Where given work comes from, when that is a project everyone who reads in this window may see. The names are those
+ * of the moment it was given, so a later one never brings a text nobody approved.
+ */
+export const TaskProject = z.object({
+  id: Ulid,
+  title: z.string(),
+  from_outside: z.boolean(),
+  project: z.object({ id: Ulid, name: z.string() }),
+});
+export type TaskProject = z.infer<typeof TaskProject>;
+
 /** `200`. `text` is exactly the approved text; the outside content line is added by the plugin. */
 export const AcceptResponse = z.object({
   id: Ulid,
@@ -248,6 +275,8 @@ export const AcceptResponse = z.object({
   read_roots: z.array(z.string()),
   lease_seconds: z.number().int().positive(),
   expires_at: Timestamp,
+  /** Only facts about the task. Missing on older servers; a wrong form never keeps a task from being accepted. */
+  project_task: TaskProject.nullish().catch(null),
 });
 export type AcceptResponse = z.infer<typeof AcceptResponse>;
 
@@ -336,6 +365,86 @@ export type CompanyThread = z.infer<typeof CompanyThread>;
  */
 export const CompanyRecord = z.looseObject({ ...CompanySummary.shape, threads: z.array(CompanyThread) });
 export type CompanyRecord = z.infer<typeof CompanyRecord>;
+
+// ---------------------------------------------------------------------------
+// Tasks of projects, read only
+
+/** Query of `GET /projects/tasks`. */
+export const ProjectTasksQuery = z.strictObject({
+  limit: z.coerce.number().int().min(LIMITS.projectTasksMin).max(LIMITS.projectTasksMax).default(LIMITS.projectTasksDefault),
+});
+export type ProjectTasksQuery = z.infer<typeof ProjectTasksQuery>;
+
+const Day = z.iso.date();
+const Count = z.number().int().nonnegative();
+
+/**
+ * States and origins are plain text here: a value added later must not stop an
+ * installed plugin. Today a task is `todo`, `doing`, `to_check`, `done` or
+ * `dropped`; a project is `draft`, `active`, `on_hold`, `done` or `cancelled`.
+ */
+export const ProjectTaskSummary = z.object({
+  id: Ulid,
+  title: z.string(),
+  state: z.string(),
+  starts_on: Day.nullable(),
+  due_on: Day.nullable(),
+  is_blocked: z.boolean(),
+  /** How many of the tasks it needs are not finished. */
+  waits_for: Count,
+  /** Written from a document or a message of somebody outside the organization. */
+  from_outside: z.boolean(),
+  project: z.object({ id: Ulid, name: z.string(), state: z.string() }),
+});
+export type ProjectTaskSummary = z.infer<typeof ProjectTaskSummary>;
+
+/** `GET /projects/tasks`: the open tasks the owner of the window is responsible for, in projects that are not closed. */
+export const ProjectTasksResponse = z.object({
+  /** The date in the organization's time zone. */
+  today: Day,
+  /** All of them, also those beyond the limit. */
+  total: Count,
+  tasks: z.array(ProjectTaskSummary),
+});
+export type ProjectTasksResponse = z.infer<typeof ProjectTasksResponse>;
+
+/**
+ * `GET /projects/tasks/{id}`. One the reader may not see gets the same answer
+ * as one that does not exist.
+ */
+export const ProjectTaskRecord = z.object({
+  id: Ulid,
+  title: z.string(),
+  state: z.string(),
+  state_reason: z.string().nullable(),
+  description: z.string().nullable(),
+  done_when: z.string().nullable(),
+  working_days: z.number().nonnegative().nullable(),
+  starts_on: Day.nullable(),
+  due_on: Day.nullable(),
+  due_is_fixed: z.boolean(),
+  blocked_reason: z.string().nullable(),
+  responsible: Person.nullable(),
+  /** `person`, `brief`, `requirement` or `role`. */
+  origin: z.string(),
+  from_outside: z.boolean(),
+  stage: z.object({ name: z.string(), goal: z.string().nullable(), done_when: z.string().nullable() }),
+  waits_for: z.array(z.object({ id: Ulid, title: z.string(), state: z.string() })),
+  /** Only what everyone who reads in this window may open; those of the task first. Their content is not part of the contract. */
+  files: z.array(z.object({ id: Ulid, path: z.string(), bytes: Count, is_of_task: z.boolean() })),
+  project: z.object({
+    id: Ulid,
+    name: z.string(),
+    state: z.string(),
+    /** `scratch`, `idea`, `document`, `funding`, `tender`, `company` or `thread`. */
+    began_from: z.string(),
+    starts_on: Day.nullable(),
+    deadline: z.union([Day, Timestamp]).nullable(),
+    /** Null when nobody wrote one. Its text is null when it cannot be read right now. */
+    brief: z.object({ text: z.string().nullable(), is_whole: z.boolean(), from_outside: z.boolean() }).nullable(),
+  }),
+});
+export type ProjectTaskRecord = z.infer<typeof ProjectTaskRecord>;
 
 // ---------------------------------------------------------------------------
 // Events, `GET /instances/{id}/events`

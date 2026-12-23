@@ -22,7 +22,7 @@ import {
   type GuardStateName,
 } from "../guard-state.ts";
 import { checkPath } from "../paths.ts";
-import { endsTask, isSubagent, parseHook, parseToolCall, parseToolResult, permissionMode, promptId, type HookInput, type ToolCall } from "./input.ts";
+import { endsTask, isSubagent, parseHook, parseToolCall, parseToolResult, permissionMode, promptId, readsProjects, type HookInput, type ToolCall } from "./input.ts";
 import { callResult, compactNote, findOpenQuestion, holdsPrompt, readTranscript } from "./transcript.ts";
 import { isSafePattern, mayHoldSecrets } from "./search.ts";
 
@@ -58,7 +58,7 @@ const unchecked = (source: string | undefined) =>
     ? ""
     : ` Another conversation still holds a question. To keep this from coming back, the user can answer it or type /reachpath:stop in the window where it is open. If no window has it open, claude --resume ${source} in a terminal opens it.`);
 const accepting = (id: string) =>
-  `ReachPath task ${id} is being accepted: only ReachPath tools are allowed. Accept it again, or use /reachpath:stop to leave.`;
+  `ReachPath task ${id} is being accepted: only ReachPath tools for tasks and companies are allowed. Accept it again, or use /reachpath:stop to leave.`;
 const busy = (id: string) => `This window already has ReachPath task ${id}. Finish or release it first.`;
 
 const TASK_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -410,11 +410,13 @@ function decide(call: ToolCall, state: GuardState, project: string): string | nu
     case "task":
       return null;
     case "accepting":
-      return call.own !== null && filesAllowed(call, [], project) ? null : accepting(state.task_id);
+      // Whose task it is, and so what may be read for it, is known only after the answer.
+      return call.own !== null && !readsProjects(call) && filesAllowed(call, [], project) ? null : accepting(state.task_id);
     case "question":
       return checkQuestion(call, state.read_roots, project);
     case "closing":
-      return checkQuestion(call, state.read_roots, project) === null ? null : CLOSING;
+      // ReachPath no longer counts the person who asked, so it would answer with the owner's rights.
+      return !readsProjects(call) && checkQuestion(call, state.read_roots, project) === null ? null : CLOSING;
   }
 }
 
