@@ -342,8 +342,10 @@ var OWN_PREFIX = "mcp__plugin_reachpath_reachpath__", OWN_TOOLS = /* @__PURE__ *
   "task_release",
   "crm_search",
   "crm_get",
-  "project_search"
-]);
+  "project_search",
+  "project_tasks_list",
+  "project_task_get"
+]), PROJECT_READS = /* @__PURE__ */ new Set(["project_tasks_list", "project_task_get"]), readsProjects = (call) => call.own !== null && PROJECT_READS.has(call.own);
 function parseHook(text, event) {
   let value = JSON.parse(text);
   if (!isRecord(value) || value.hook_event_name !== event || !isSessionId(value.session_id))
@@ -545,7 +547,7 @@ function mayHoldSecrets(directory, maxEntries = MAX_ENTRIES) {
 
 // src/guard/run.ts
 var HISTORY_WAIT_MS = 1500, FAILED = "ReachPath's safety check failed. Run /plugin and disable ReachPath to continue without it.", QUESTION = "ReachPath question in progress: only reading in the shared folders is allowed. Answer with task_finish, or use /reachpath:stop.", SEARCH = "ReachPath question in progress: this folder is too large to check or holds files that may not be searched. Search a subfolder, or use Glob and Read.", CLOSING = "This ReachPath question was handed over. Its limits end with this turn: stop here.", UNREADABLE = "ReachPath's guard state cannot be read, so it cannot tell what is allowed. Use /reachpath:stop, or start a new session.", ELSEWHERE = "This conversation is also open in another window, which still has the last ReachPath question in front of it. Close that window first, or start a new session.", unchecked = (source) => "ReachPath cannot read this conversation, so it cannot tell whether a question is open in it. Use /reachpath:stop, or start a new session." + // A copy keeps the text, so this helps only the next ones. A second window on that conversation is the last resort.
-(source === void 0 ? "" : ` Another conversation still holds a question. To keep this from coming back, the user can answer it or type /reachpath:stop in the window where it is open. If no window has it open, claude --resume ${source} in a terminal opens it.`), accepting = (id) => `ReachPath task ${id} is being accepted: only ReachPath tools are allowed. Accept it again, or use /reachpath:stop to leave.`, busy = (id) => `This window already has ReachPath task ${id}. Finish or release it first.`, TASK_ID = /^[A-Za-z0-9_-]{1,64}$/, UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i, NO_ID = "?";
+(source === void 0 ? "" : ` Another conversation still holds a question. To keep this from coming back, the user can answer it or type /reachpath:stop in the window where it is open. If no window has it open, claude --resume ${source} in a terminal opens it.`), accepting = (id) => `ReachPath task ${id} is being accepted: only ReachPath tools for tasks and companies are allowed. Accept it again, or use /reachpath:stop to leave.`, busy = (id) => `This window already has ReachPath task ${id}. Finish or release it first.`, TASK_ID = /^[A-Za-z0-9_-]{1,64}$/, UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i, NO_ID = "?";
 function runGuard(command, input2, env, hostPid, historyWaitMs = HISTORY_WAIT_MS) {
   try {
     let context = { data: env.CLAUDE_PLUGIN_DATA ?? "", project: env.CLAUDE_PROJECT_DIR || void 0, hostPid, historyWaitMs };
@@ -768,11 +770,11 @@ function decide(call, state, project) {
     case "task":
       return null;
     case "accepting":
-      return call.own !== null && filesAllowed(call, [], project) ? null : accepting(state.task_id);
+      return call.own !== null && !readsProjects(call) && filesAllowed(call, [], project) ? null : accepting(state.task_id);
     case "question":
       return checkQuestion(call, state.read_roots, project);
     case "closing":
-      return checkQuestion(call, state.read_roots, project) === null ? null : CLOSING;
+      return !readsProjects(call) && checkQuestion(call, state.read_roots, project) === null ? null : CLOSING;
   }
 }
 function checkQuestion(call, roots, project) {
