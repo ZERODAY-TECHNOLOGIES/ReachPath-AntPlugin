@@ -75,7 +75,7 @@ describe("one task", () => {
             waits_for: [{ id: id(3), title: word("before"), state: word("done") }],
             files: [{ id: id(4), path: word("a/b.pdf"), bytes: 1, is_of_task: false }],
           },
-          { name: word("project"), state: word("active"), began_from: word("tender"), brief: { text: word("brief"), is_whole: true, from_outside: true } },
+          { name: word("project"), state: word("active"), began_from: word("company"), brief: { text: word("brief"), is_whole: true, from_outside: true } },
         ),
       ),
     );

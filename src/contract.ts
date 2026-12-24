@@ -436,7 +436,7 @@ export const ProjectTaskRecord = z.object({
     id: Ulid,
     name: z.string(),
     state: z.string(),
-    /** `scratch`, `idea`, `document`, `funding`, `tender`, `company` or `thread`. */
+    /** `scratch`, `idea`, `document`, `company` or `thread`. */
     began_from: z.string(),
     starts_on: Day.nullable(),
     deadline: z.union([Day, Timestamp]).nullable(),

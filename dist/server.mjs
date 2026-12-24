@@ -23725,7 +23725,7 @@ var SessionState = external_exports.enum(["pending_owner", "connected", "ignored
     id: Ulid,
     name: external_exports.string(),
     state: external_exports.string(),
-    /** `scratch`, `idea`, `document`, `funding`, `tender`, `company` or `thread`. */
+    /** `scratch`, `idea`, `document`, `company` or `thread`. */
     began_from: external_exports.string(),
     starts_on: Day.nullable(),
     deadline: external_exports.union([Day, Timestamp]).nullable(),
