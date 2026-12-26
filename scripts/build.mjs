@@ -1,9 +1,8 @@
 // Builds the single-file scripts the plugin ships in dist/.
 //
-//   node scripts/build.mjs          release build into dist/, address from REACHPATH_BUILD_URL
+//   node scripts/build.mjs          release build into dist/, for ReachPath or the address in REACHPATH_BUILD_URL
 //   node scripts/build.mjs --dev    development build into dist-dev/, never published
 //
-// Without REACHPATH_BUILD_URL the server still starts, but makes no request and says that it is not configured.
 // A development build reads REACHPATH_DEV_URL at run time and accepts only 127.0.0.1.
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -11,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { build as bundle } from "esbuild";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const REACHPATH = "https://app.reachpath.eu";
 const entries = { server: "src/server.ts", guard: "src/guard.ts", "mock-server": "mock-server/main.ts" };
 
 export async function build({ dev, url = "", out = join(root, dev ? "dist-dev" : "dist"), only }) {
@@ -76,12 +76,6 @@ function copyPlugin(out) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const dev = process.argv.includes("--dev");
-  await build({ dev, url: process.env.REACHPATH_BUILD_URL ?? "" });
-  console.log(
-    dev
-      ? "dist-dev/ is ready"
-      : process.env.REACHPATH_BUILD_URL
-        ? "dist/ is ready"
-        : "dist/ is ready, without a ReachPath address: it will not connect",
-  );
+  await build({ dev, url: process.env.REACHPATH_BUILD_URL || REACHPATH });
+  console.log(`${dev ? "dist-dev" : "dist"}/ is ready`);
 }

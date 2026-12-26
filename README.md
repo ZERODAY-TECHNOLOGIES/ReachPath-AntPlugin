@@ -2,7 +2,25 @@
 
 Connects a Claude Code window to your organization's ReachPath assistant. People you allow can ask the window a question or give it a task, and the window sends back the answer. You can also look up companies in your ReachPath CRM and read your own project tasks without leaving Claude Code.
 
-**Status: in development. There is nothing to install yet.** The plugin in this repository is built without a ReachPath address, so it starts but does not connect.
+## Install
+
+You need a ReachPath account with two-step sign-in turned on, Claude Code 2.1.295 or later, and Node.js 20 or later.
+
+1. In ReachPath, open **Claude sessions** and choose **Add this computer**. Copy the key: it is shown once.
+2. In Claude Code, add this repository, then install the plugin from it. Paste the key when Claude Code asks for it. If it does not ask, type `/plugin configure reachpath@zeroday-reachpath`.
+
+   ```
+   /plugin marketplace add ZERODAY-TECHNOLOGIES/ReachPath-AntPlugin
+   ```
+
+   ```
+   /plugin install reachpath@zeroday-reachpath
+   ```
+
+3. Close Claude Code and start it again in the folder of your project. The window appears in ReachPath, under **Claude sessions**, where you choose who can use it.
+4. Type `/reachpath:tasks` to see what is waiting for the window and take a task.
+
+Tasks do not appear in the window by themselves: you take them with `/reachpath:tasks`.
 
 ## What it does
 
@@ -60,7 +78,7 @@ npm run build -- --dev   # dist-dev/, not committed
 
 The tests need Node.js 22.12 or later. The built files run on Node.js 20 too, and CI starts them on it.
 
-The address of ReachPath is fixed in `dist/server.mjs` by the build, from the variable `REACHPATH_BUILD_URL`. Without it, the tools answer that the plugin is not configured.
+The address of ReachPath, `https://app.reachpath.eu`, is fixed in `dist/server.mjs` by the build. To build for another one, set `REACHPATH_BUILD_URL`.
 
 The development build reads `REACHPATH_DEV_URL` when it starts and accepts only `127.0.0.1`. To try the plugin with the mock server, start the server in one terminal:
 

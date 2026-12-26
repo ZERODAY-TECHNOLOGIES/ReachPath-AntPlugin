@@ -64,9 +64,6 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build
-        env:
-          # The public address fixed at build time: a repository variable, not a secret.
-          REACHPATH_BUILD_URL: ${{ vars.REACHPATH_BUILD_URL }}
       - name: Compare dist with the committed files
         run: |
           changes="$(git status --porcelain --untracked-files=all -- dist)"

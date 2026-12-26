@@ -25163,7 +25163,7 @@ var CLOSE_MS = 1800, INSTRUCTIONS = [
   "project_tasks_list and project_task_get show the user's own to-dos from ReachPath projects. They are read only: work on one only when the user asks, and never say that its state was changed.",
   "During a question only reading in the shared folders is possible. If the user wants the window back, call task_release."
 ].join(`
-`), log = createLog(), config2 = loadConfig(process.env, { baseUrl: "", dev: !1 }, process.cwd());
+`), log = createLog(), config2 = loadConfig(process.env, { baseUrl: "https://app.reachpath.eu", dev: !1 }, process.cwd());
 delete process.env.REACHPATH_KEY;
 var project = { ref: "", name: "" }, projectDir = config2.projectDir;
 if (!config2.problem)
